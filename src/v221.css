@@ -22,8 +22,8 @@
   background: linear-gradient(#0b0b0b, #0b0b0b) padding-box, linear-gradient(135deg, #b69aff, #ff8fd3 55%, #7c5cff) border-box; border: 1.5px solid transparent;
   box-shadow: 0 0 46px rgba(var(--brand-rgb), 0.28), 0 24px 50px rgba(0, 0, 0, 0.55); }
 .jam-qr-card.loading { min-width: 270px; min-height: 290px; place-content: center; grid-auto-flow: column; gap: 10px; color: var(--secondary); font-size: 0.85rem; }
-.jam-qr { display: block; border-radius: 16px; }
-.jam-qr-caption { margin: 0; font-family: monospace; font-size: 10px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: var(--brand-readable); }
+.jam-qr { display: block; border-radius: 8px; }
+.jam-qr-caption { display: flex; align-items: center; gap: 8px; margin: 0; font-family: monospace; font-size: 10px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: var(--brand-readable); }
 .jam-help { color: var(--secondary); font-size: 0.8rem; line-height: 1.55; margin: 18px 2px 16px; text-align: center; }
 .jam-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
 .jam-actions .button { width: 100%; padding: 12px 14px; }

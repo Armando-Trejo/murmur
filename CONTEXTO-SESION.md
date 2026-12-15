@@ -10,7 +10,10 @@ Léelo primero si continúas MURMUR en otra PC u otra sesión. El detalle técni
 - No escribir contraseñas en formularios. Las sesiones de YouTube Music y Spotify las inicia él en el teléfono.
 - No inventar resultados: lo probado en el teléfono se dice como probado, y lo demás como no verificado.
 
-## Estado actual: 2.23.0 (code 46)
+## Estado actual: 2.23.1 (code 47)
+- **QR de la JAM estándar** (`src/core/qr.ts`): cuadros negros sobre blanco, margen de 4 y sin logo encima. El anterior (puntos redondos, esquinas moradas y logo al centro) no lo leía OpenCV en ninguna de 20 pruebas; este pasa las 20. No volver a decorarlo: la marca va fuera del código.
+
+### 2.23.0 (code 46)
 La 2.23.0 responde a los 16 puntos que Armando pidió el 15 dic 2026:
 - **Gusto de las dos plataformas** (`taste.ts`, ajuste `taste:v2`): junta lo más oído en Spotify, YouTube Music y MURMUR, y los artistas cercanos. Todo lo que recomienda la app parte de ahí: cola, aleatorio, «Hecho para ti», novedades, estados de ánimo y en vivo.
 - **Curador** (`curator.ts`): lo que suena después de una canción sale de cinco lugares (su radio, más del artista, artistas cercanos, otra radio y costumbres), puntuado por cercanía, gusto y novedad. Lo sugerido en 21 días espera. Aprende qué lugares aciertan según lo que se oye o se salta. Sustituye a la cola fija de antes.

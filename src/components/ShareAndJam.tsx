@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Copy, Link2, Radio, RefreshCw, Share2, Users, Wifi, X } from "lucide-react";
-import qrcode from "qrcode-generator";
+import { qrPath, QUIET } from "../core/qr";
 import mark from "../assets/murmur-mark.png";
 import { Voice, isNative } from "../native";
 import { shareLinks, shareTrack, type ShareLink } from "../core/share";
@@ -84,51 +84,14 @@ export function ShareOptions({ track, onDone, notify }: { track: QueueItem; onDo
 
 /* ------------------------------------- JAM -------------------------------------- */
 
-/** The JAM's QR in MURMUR's colors: dark rounded modules on a light card, the mark in the middle. */
-export function BrandedQr({ url, size = 256 }: { url: string; size?: number }) {
-  const { cells, n } = useMemo(() => {
-    const qr = qrcode(0, "H");
-    qr.addData(url);
-    qr.make();
-    const n = qr.getModuleCount();
-    const cells: boolean[][] = [];
-    for (let r = 0; r < n; r++) {
-      cells.push([]);
-      for (let c = 0; c < n; c++) cells[r].push(qr.isDark(r, c));
-    }
-    return { cells, n };
-  }, [url]);
-  const finder = (r: number, c: number) => (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
-  // Room for the mark: about a fifth of the code, error correction H keeps it readable.
-  const hole = Math.ceil(n * 0.22) | 1;
-  const from = (n - hole) / 2;
-  const inHole = (r: number, c: number) => r >= from - 0.5 && r < from + hole - 0.5 && c >= from - 0.5 && c < from + hole - 0.5;
-  const dots: JSX.Element[] = [];
-  cells.forEach((row, r) => row.forEach((dark, c) => {
-    if (dark && !finder(r, c) && !inHole(r, c)) dots.push(<rect key={r * n + c} x={c + 0.04} y={r + 0.04} width={0.92} height={0.92} rx={0.32} />);
-  }));
-  const eye = (x: number, y: number) => (
-    <g key={x + "-" + y}>
-      <rect x={x + 0.5} y={y + 0.5} width={6} height={6} rx={2} fill="none" stroke="url(#jam-eye)" strokeWidth={1} />
-      <rect x={x + 2} y={y + 2} width={3} height={3} rx={1} fill="url(#jam-eye)" />
-    </g>
-  );
-  const pad = 4; // The quiet zone the QR standard asks for: phones find the code sooner.
+/** The JAM's QR: plain black on white so any phone's camera reads it. The mark goes outside, under it. */
+export function JamQr({ url, size = 264 }: { url: string; size?: number }) {
+  const { d, n } = useMemo(() => qrPath(url), [url]);
+  const side = n + QUIET * 2;
   return (
-    <svg className="jam-qr" viewBox={`${-pad} ${-pad} ${n + pad * 2} ${n + pad * 2}`} width={size} height={size} role="img" aria-label="Código QR para entrar a la JAM">
-      <defs>
-        <linearGradient id="jam-eye" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#2a1a63" />
-          <stop offset="1" stopColor="#3d2590" />
-        </linearGradient>
-      </defs>
-      <rect x={-pad} y={-pad} width={n + pad * 2} height={n + pad * 2} rx={3.2} fill="#ffffff" />
-      <g fill="#120b22">{dots}</g>
-      {eye(0, 0)}
-      {eye(n - 7, 0)}
-      {eye(0, n - 7)}
-      <rect x={from - 0.2} y={from - 0.2} width={hole + 0.4} height={hole + 0.4} rx={hole * 0.28} fill="#000" />
-      <image href={mark} x={from + hole * 0.14} y={from + hole * 0.14} width={hole * 0.72} height={hole * 0.72} />
+    <svg className="jam-qr" viewBox={`${-QUIET} ${-QUIET} ${side} ${side}`} width={size} height={size} shapeRendering="crispEdges" role="img" aria-label="Código QR para entrar a la JAM">
+      <rect x={-QUIET} y={-QUIET} width={side} height={side} fill="#fff" />
+      <path d={d} fill="#000" />
     </svg>
   );
 }
@@ -205,8 +168,8 @@ export function JamPanel({ notify, onClose }: { notify: Notify; onClose: () => v
             animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: reduced ? 0.1 : 0.4, ease: settle }}
           >
-            <BrandedQr url={link} />
-            <p className="jam-qr-caption">Escanea con la cámara</p>
+            <JamQr url={link} />
+            <p className="jam-qr-caption"><img src={mark} alt="" width={20} height={20} /> Escanea con la cámara</p>
           </motion.div>
           <div className="jam-actions">
             <button
