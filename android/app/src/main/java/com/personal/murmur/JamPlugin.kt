@@ -20,37 +20,54 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * JAM: people nearby add songs to MURMUR's queue from their own browser, without installing anything.
- * The phone serves a small web page on the local network (same Wi-Fi or the phone's hotspot):
- * the QR carries http://<ip>:<port>/j/<token>/. Guests only reach this page and its API, and only
- * with the token of the JAM that is running. The queue logic stays in MURMUR's web layer: requests
- * go there as "jamRequest" events and come back through respond().
+ * JAM: guests add songs to MURMUR's queue from their own browser, without installing anything.
+ *
+ * Two ways in, at the same time: the public page through [JamRelay] (any network, end-to-end
+ * encrypted; this is the QR) and, as a fallback without internet, a small web server on the local
+ * network (same Wi-Fi or the phone's hotspot) at http://<ip>:<port>/j/<token>/. Guests only reach
+ * this API, and only with the secret of the JAM that is running. The queue logic stays in MURMUR's
+ * web layer: requests go there as "jamRequest" events and come back through respond().
  */
 @CapacitorPlugin(name = "Jam")
 class JamPlugin : Plugin() {
     private var server: ServerSocket? = null
-    private val pool = Executors.newFixedThreadPool(6)
+    private val pool = Executors.newFixedThreadPool(10)
     @Volatile private var token = ""
     /** Latest state the app published (now playing + queue), served directly so polling never waits on the web layer. */
     @Volatile private var state = "{\"active\":false}"
     private val pending = ConcurrentHashMap<String, CompletableFuture<Pair<Int, String>>>()
     private val counter = AtomicInteger()
+    private var relay: JamRelay? = null
+    private var secret = ""
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     @PluginMethod fun start(call: PluginCall) {
-        val ip = localAddress() ?: return call.reject("Conéctate a una red Wi-Fi o enciende el hotspot del teléfono para empezar un JAM.", "JAM_NO_NETWORK")
         if (server == null || server!!.isClosed) {
             token = newToken()
             val socket = ServerSocket()
             socket.reuseAddress = true
-            val port = PORTS.firstOrNull { runCatching { socket.bind(InetSocketAddress(it)) }.isSuccess }
+            PORTS.firstOrNull { runCatching { socket.bind(InetSocketAddress(it)) }.isSuccess }
                 ?: runCatching { socket.bind(InetSocketAddress(0)); socket.localPort }.getOrNull()
                 ?: return call.reject("No se pudo abrir el JAM en este teléfono.")
             server = socket
             Thread({ acceptLoop(socket) }, "murmur-jam").apply { isDaemon = true }.start()
-            android.util.Log.i(DEBUG_TAG, "jam started on $ip:$port")
         }
-        val port = server!!.localPort
-        call.resolve(JSObject().put("url", "http://$ip:$port/j/$token/").put("ip", ip).put("port", port).put("token", token))
+        if (relay == null) {
+            secret = JamRelay.newSecret()
+            relay = JamRelay(secret, ::fromRelay) { online -> notifyListeners("jamOnline", JSObject().put("online", online)) }.also { it.start() }
+            JamService.start(context)
+            WebAwake.setJam(true)
+            android.util.Log.i(DEBUG_TAG, "jam started")
+        }
+        call.resolve(addresses())
+    }
+
+    private fun addresses(): JSObject {
+        val ip = localAddress()
+        val running = server?.isClosed == false && token.isNotEmpty()
+        return JSObject().put("running", running).put("online", relay?.connected == true)
+            .put("url", if (running) JamRelay.link(secret) else null)
+            .put("localUrl", if (running && ip != null) "http://$ip:${server!!.localPort}/j/$token/" else null)
     }
 
     @PluginMethod fun stop(call: PluginCall) {
@@ -58,6 +75,10 @@ class JamPlugin : Plugin() {
         server = null
         token = ""
         state = "{\"active\":false}"
+        relay?.stop()
+        relay = null
+        JamService.stop(context)
+        WebAwake.setJam(false)
         pending.values.forEach { it.complete(410 to "{\"error\":\"La JAM terminó\"}") }
         pending.clear()
         call.resolve()
@@ -65,14 +86,15 @@ class JamPlugin : Plugin() {
 
     /** The network address can change (another Wi-Fi, hotspot on): the app asks again for a fresh QR. */
     @PluginMethod fun address(call: PluginCall) {
-        val ip = localAddress()
-        val running = server?.isClosed == false
-        call.resolve(JSObject().put("ip", ip).put("running", running)
-            .put("url", if (running && ip != null) "http://$ip:${server!!.localPort}/j/$token/" else null))
+        call.resolve(addresses())
     }
 
     @PluginMethod fun publish(call: PluginCall) {
-        call.getString("state")?.takeIf { it.length < 400_000 }?.let { state = it }
+        call.getString("state")?.takeIf { it.length < 400_000 }?.let {
+            state = it
+            // Over the internet only what changed travels; the guest's page moves the clock on its own.
+            if (call.getBoolean("relay", true) == true) relay?.publish(it)
+        }
         call.resolve()
     }
 
@@ -84,6 +106,10 @@ class JamPlugin : Plugin() {
 
     override fun handleOnDestroy() {
         runCatching { server?.close() }
+        relay?.stop()
+        relay = null
+        JamService.stop(context)
+        WebAwake.setJam(false)
         pool.shutdownNow()
         super.handleOnDestroy()
     }
@@ -144,22 +170,63 @@ class JamPlugin : Plugin() {
                 if (method != "GET" && method != "POST") return send(out, 405, "application/json", "{}".toByteArray())
                 val name = rest.removePrefix("/api/")
                 if (!name.matches(Regex("[a-z]{2,20}"))) return send(out, 404, "application/json", "{}".toByteArray())
-                val id = "j" + counter.incrementAndGet()
-                val future = CompletableFuture<Pair<Int, String>>()
-                pending[id] = future
                 val params = JSObject()
                 query.split('&').filter { it.contains('=') }.take(20).forEach {
                     params.put(URLDecoder.decode(it.substringBefore('='), "UTF-8"), URLDecoder.decode(it.substringAfter('='), "UTF-8").take(300))
                 }
-                val event = JSObject().put("id", id).put("name", name).put("method", method).put("params", params)
-                    .put("body", body.take(MAX_BODY)).put("guest", (headers["x-jam-guest"] ?: "").take(80)).put("ip", ip)
-                notifyListeners("jamRequest", event)
-                val (status, response) = runCatching { future.get(20, TimeUnit.SECONDS) }.getOrElse { 504 to "{\"error\":\"MURMUR tardó en responder. Intenta de nuevo.\"}" }
-                pending.remove(id)
+                val (status, response) = ask(name, method, params, body, (headers["x-jam-guest"] ?: "").take(80), ip)
                 send(out, status, "application/json; charset=utf-8", response.toByteArray())
             }
             rest.matches(Regex("^/[a-z0-9_-]{1,40}\\.(png|jpg|svg|css|js|webmanifest)$")) -> sendAsset(out, rest.removePrefix("/"))
             else -> send(out, 404, "text/plain; charset=utf-8", "No encontrado".toByteArray())
+        }
+    }
+
+    /** Hands a guest's request to MURMUR's web layer and waits for its answer. */
+    private fun ask(name: String, method: String, params: JSObject, body: String, guest: String, ip: String): Pair<Int, String> {
+        val id = "j" + counter.incrementAndGet()
+        val future = CompletableFuture<Pair<Int, String>>()
+        pending[id] = future
+        notifyListeners("jamRequest", JSObject().put("id", id).put("name", name).put("method", method).put("params", params)
+            .put("body", body.take(MAX_BODY)).put("guest", guest).put("ip", ip).put("at", System.currentTimeMillis()))
+        val wait = if (name == "control") CONTROL_WAIT_MS else 20_000L
+        val answer = runCatching { future.get(wait, TimeUnit.MILLISECONDS) }.getOrNull()
+        pending.remove(id)
+        // Locked for long, Android may hold the web layer back: pause and skip still work from here.
+        // (The web layer drops a control request that reaches it this late, so it never runs twice.)
+        return answer ?: (if (name == "control") nativeControl(guest.substringBefore('|'), body) else null)
+            ?: (504 to "{\"error\":\"MURMUR tardó en responder. Intenta de nuevo.\"}")
+    }
+
+    private fun nativeControl(guest: String, body: String): Pair<Int, String>? {
+        val djs = runCatching { JSONObject(state).optJSONArray("djs") }.getOrNull() ?: return null
+        if ((0 until djs.length()).none { djs.optString(it) == guest }) return 403 to "{\"error\":\"Solo los DJ de la JAM pueden hacer esto.\"}"
+        val action = runCatching { JSONObject(body).optString("action") }.getOrNull() ?: return null
+        val done = CompletableFuture<Boolean>()
+        main.post {
+            done.complete(runCatching {
+                val service = HybridMediaService.instance
+                if (service?.track == null) false else when (action) {
+                    "toggle" -> MurmurWidget.toggle(service)
+                    "next" -> { service.advanceNative(); true }
+                    "previous" -> { service.previousNative(); true }
+                    else -> false
+                }
+            }.getOrDefault(false))
+        }
+        return if (runCatching { done.get(3, TimeUnit.SECONDS) }.getOrDefault(false)) 200 to "{\"ok\":true}" else null
+    }
+
+    /** A request that came over the internet (already decrypted). */
+    private fun fromRelay(request: JSONObject, reply: (String) -> Unit) {
+        val name = request.optString("name").takeIf { it.matches(Regex("[a-z]{2,20}")) } ?: return
+        val params = JSObject()
+        request.optJSONObject("params")?.let { given -> given.keys().asSequence().take(20).forEach { params.put(it.take(20), given.optString(it).take(300)) } }
+        runCatching {
+            pool.execute {
+                val (status, body) = ask(name, "POST", params, request.optJSONObject("body")?.toString() ?: "", request.optString("guest").take(80), "")
+                reply(JSONObject().put("rid", request.optString("rid")).put("status", status).put("body", runCatching { JSONObject(body) }.getOrDefault(JSONObject())).toString())
+            }
         }
     }
 
@@ -216,5 +283,6 @@ class JamPlugin : Plugin() {
     private companion object {
         val PORTS = listOf(8737, 8738, 8739, 8747)
         const val MAX_BODY = 32_000
+        const val CONTROL_WAIT_MS = 4_000L
     }
 }

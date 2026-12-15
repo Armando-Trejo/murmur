@@ -10,7 +10,23 @@ Léelo primero si continúas MURMUR en otra PC u otra sesión. El detalle técni
 - No escribir contraseñas en formularios. Las sesiones de YouTube Music y Spotify las inicia él en el teléfono.
 - No inventar resultados: lo probado en el teléfono se dice como probado, y lo demás como no verificado.
 
-## Estado actual: 2.22.1 (code 45)
+## Estado actual: 2.23.0 (code 46)
+La 2.23.0 responde a los 16 puntos que Armando pidió el 15 dic 2026:
+- **Gusto de las dos plataformas** (`taste.ts`, ajuste `taste:v2`): junta lo más oído en Spotify, YouTube Music y MURMUR, y los artistas cercanos. Todo lo que recomienda la app parte de ahí: cola, aleatorio, «Hecho para ti», novedades, estados de ánimo y en vivo.
+- **Curador** (`curator.ts`): lo que suena después de una canción sale de cinco lugares (su radio, más del artista, artistas cercanos, otra radio y costumbres), puntuado por cercanía, gusto y novedad. Lo sugerido en 21 días espera. Aprende qué lugares aciertan según lo que se oye o se salta. Sustituye a la cola fija de antes.
+- **Las dos plataformas** (`platforms.ts`, `spotifyBridge.ts`): lo automático reparte entre Spotify y YouTube, y lo que suena de YouTube se anota en el historial de YouTube Music (`YouTubeListening.kt`, a los 30 s, nunca en «Modo invitado» ni con canciones de invitados de la JAM). Spotify registra lo suyo solo.
+- **«Hecho para ti»** (`discoverMixes.ts`): playlists con relojes distintos que empiezan cada vez por otros artistas. `isReissue` deja fuera de «Lo nuevo de tus artistas» recopilatorios, remasterizaciones y aniversarios. `RECIPE` en `autoMixes.ts` se sube cuando cambia la forma de hacerlas, para que se renueven al actualizar.
+- **JAM por internet** (`JamRelay.kt`, `JamService.kt`, `docs/jam/`): el enlace es `https://armando-trejo.github.io/murmur/jam/#<secreto>`. Teléfono e invitado se encuentran en un servidor MQTT público (EMQX, con HiveMQ de respaldo) y todo va cifrado con AES-256-GCM; la llave solo viaja en el enlace. El servicio en primer plano la mantiene con el teléfono bloqueado. La vía por Wi-Fi (`/j/<token>/`) sigue como alternativa.
+  - La página se edita en `public/jam/index.html`; `npm run build` la copia a `docs/jam/` (`scripts/jam-page.mjs`). **GitHub Pages la sirve desde `main`: un cambio en la página llega a los invitados al hacer push, sin publicar APK.**
+  - El invitado ve carátula, letra y cola; pega enlaces de Spotify o YouTube; guarda canciones en su Spotify o YouTube Music (abre la canción en su app).
+- **Bolsillo** (`PocketGuard.kt`): con la pantalla bloqueada y el sensor tapado, los botones de la pantalla de bloqueo no hacen nada. Se apaga en Opciones › Apariencia.
+- **Spotify**: si la app de Spotify toma la reproducción, MURMUR reconecta su reproductor en vez de quedarse sin Spotify (`WebSdkEngine.kt`).
+- **Teléfono bloqueado** (`WebAwake.kt`): con la app oculta, al cabo de un minuto Android congela la página web (ni `setTimeout`, ni promesas, ni `fetch`), y con ella la cola automática y las búsquedas de la JAM. `WebAwake` la despierta 25 s con cada aviso del reproductor y la mantiene despierta mientras haya JAM. Probado el 15 dic 2026 con la pantalla apagada 150 s: siguiente, pausa, búsqueda (1.9 s), enlaces de Spotify y YouTube, cola y letra. Para repetirlo, revisar que `mWakefulness` siga en `Dozing`.
+- **Botones de audífonos** (`HybridMediaService.onMediaButtonEvent`): Media3 1.4.1 solo entrega `ACTION_DOWN`; esperar `ACTION_UP` los deja muertos.
+- **Subidas de fans** (`sameUpload` en `blendMixes.ts`): «[festival] Thundercat--- Them Changes» y «Them Changes» cuentan como la misma canción en la cola automática.
+- **Abrir o minimizar el reproductor ya no reinicia la canción:** el arrastre hacia abajo en diagonal se leía como «canción anterior». `coverSwipe` pide un gesto claramente horizontal.
+
+### 2.22.1 (code 45)
 La 2.22.1 trae:
 - **«Volumen parejo»** (`Loudness.kt`, Opciones › Apariencia, encendido por defecto). Lleva cada canción de YouTube a −11 LUFS (`TARGET_DB = 3` sobre la referencia de −14 de YouTube). Baja hasta 12 dB con el volumen del reproductor y sube hasta 6 dB con LoudnessEnhancer, aplicado a los dos reproductores, a la mezcla y a la cadena sin pausas.
   - **De dónde sale el dato:** la respuesta del reproductor ya no trae `loudnessDb`, sino `trackAbsoluteLoudnessLkfs` y `loudnessTargetLkfs`. Se lee del `playerResponse` privado del extractor de NewPipe por reflexión; el cliente directo ANDROID_MUSIC hoy recibe LOGIN_REQUIRED.

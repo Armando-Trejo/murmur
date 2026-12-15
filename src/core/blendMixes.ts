@@ -58,6 +58,22 @@ export function songKey(track: Pick<QueueItem, "title" | "artist">) {
 }
 
 /**
+ * The same song behind two keys: a fan upload carries the artist inside its title («[festival]
+ * Thundercat--- Them Changes», by somebody else), so the keys differ though it is one song.
+ */
+export function sameUpload(a: string, b: string) {
+  if (a === b) return true;
+  const words = (s: string) => " " + s.replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+  const inside = (upload: string, song: string) => {
+    const cut = song.lastIndexOf("|");
+    const title = words(song.slice(0, cut)), artist = words(song.slice(cut + 1));
+    const text = words(upload.slice(0, upload.lastIndexOf("|")));
+    return title.trim().length > 2 && artist.trim().length > 2 && title !== artist && text.includes(title) && text.includes(artist);
+  };
+  return inside(a, b) || inside(b, a);
+}
+
+/**
  * Round-robin across sources, skipping repeats of the same song and keeping one artist from playing
  * twice in a row when another choice exists.
  */
@@ -80,6 +96,8 @@ export function blend(lists: QueueItem[][], limit: number, exclude = new Set<str
   }
   return out;
 }
+
+const shuffled = <T,>(list: T[]) => list.map((t) => ({ t, r: Math.random() })).sort((a, b) => a.r - b.r).map(({ t }) => t);
 
 function mix(id: string, title: string, subtitle: string, tracks: QueueItem[]): BlendMix | undefined {
   if (tracks.length < 8) return;
@@ -170,7 +188,7 @@ export async function generateBlendMixes(force = false): Promise<BlendMix[]> {
 
   // YouTube's own algorithm: the radio it builds after a song you like (one seed per artist).
   const seedArtists = new Set<string>();
-  const seeds = [...local.filter((t) => t.source === "youtube" && t.videoId), ...ytHome.filter((t) => t.videoId)]
+  const seeds = shuffled([...local.filter((t) => t.source === "youtube" && t.videoId), ...ytHome.filter((t) => t.videoId)].slice(0, 30))
     .filter((t) => {
       const artist = normalize(creditedArtists(t.artist)[0] ?? t.artist);
       if (seedArtists.has(artist)) return false;
@@ -199,18 +217,22 @@ export async function generateBlendMixes(force = false): Promise<BlendMix[]> {
   const trackFamily = (t: QueueItem) => creditedArtists(t.artist).map((a) => artistFamily.get(normalize(a))).find(Boolean);
 
   // Spotify catalogue around your top artists (its popularity order).
-  const spArtistTracks = (await Promise.all(topArtists.slice(0, 5).map(async (artist) =>
+  const spArtistTracks = (await Promise.all(shuffled(topArtists).slice(0, 6).map(async (artist) =>
     spotifyTracks((await settle(Auth.spotifyRequest({
-      path: "/search?type=track&limit=8&q=" + encodeURIComponent(`artist:"${artist.name}"`),
+      path: `/search?type=track&limit=10&offset=${Math.floor(Math.random() * 4) * 10}&q=` + encodeURIComponent(`artist:"${artist.name}"`),
     })))?.data?.tracks?.items),
   ))).flat();
 
   const radioTracks = radios.flatMap((r) => r.tracks);
+  // Heard in the last days: they wait, so the blends do not repeat today's music.
+  const lately = new Set(history.filter((h) => Date.now() - h.at < 3 * 86_400_000).flatMap((h) => byId.get(h.trackId) ? [songKey(byId.get(h.trackId)!)] : []));
   const mixes: BlendMix[] = [];
   const daily = mix("blend-daily", "Tu mezcla MURMUR",
     "Lo que más escuchas en Spotify, YouTube y aquí, con descubrimientos de ambos",
-    blend([spShort, ytHome, local, radioTracks.slice(0, 15), spMedium], 40));
+    blend([shuffled(spShort), ytHome, shuffled(local), shuffled(radioTracks).slice(0, 15), shuffled(spMedium)], 40, lately));
   if (daily) mixes.push(daily);
+  // A song that is already in one blend does not come back in the next one.
+  const others = () => new Set([...lately, ...mixes.flatMap((m) => m.tracks.map(songKey))]);
 
   for (const [family] of [...familyWeight.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3)) {
     const fromSpotify = [...spShort, ...spMedium, ...spArtistTracks].filter((t) => trackFamily(t) === family);
@@ -219,7 +241,7 @@ export async function generateBlendMixes(force = false): Promise<BlendMix[]> {
       ...[...ytHome, ...local, ...radioTracks].filter((t) => trackFamily(t) === family),
     ];
     const made = mix("blend-" + normalize(family).replace(/\s+/g, "-"), "Mezcla · " + family,
-      "Spotify y YouTube Music sobre tu " + family.toLowerCase(), blend([fromSpotify, fromYouTube], 30));
+      "Spotify y YouTube Music sobre tu " + family.toLowerCase(), blend([fromSpotify, fromYouTube], 30, others()));
     if (made) mixes.push(made);
   }
 
@@ -229,13 +251,16 @@ export async function generateBlendMixes(force = false): Promise<BlendMix[]> {
     const favourites = [...new Set([
       ...topArtists.map((a) => a.name),
       ...local.map((t) => creditedArtists(t.artist)[0]).filter((a): a is string => !!a),
-    ])].slice(0, 8);
+    ])];
+    // Other artists anchor the circles each time, the most played ones more often.
+    const drawn = favourites.map((name, i) => ({ name, r: Math.random() * (1 - i / (favourites.length + 4)) }))
+      .sort((a, b) => b.r - a.r).slice(0, 8).map(({ name }) => name);
     const related = new Map<string, string[]>();
-    for (const name of favourites) {
+    for (const name of drawn) {
       const info = await settle(Audio.lookupArtist({ artist: name }));
       related.set(normalize(name), (info?.related ?? []).slice(0, 5));
     }
-    const circles = artistCircles(favourites, related);
+    const circles = artistCircles(drawn, related);
     const pool = [...spShort, ...spMedium, ...spArtistTracks, ...ytHome, ...local, ...radioTracks];
     for (const circle of circles.slice(0, 3)) {
       const names = new Set([...circle.members, ...circle.related].map(normalize));
@@ -249,7 +274,7 @@ export async function generateBlendMixes(force = false): Promise<BlendMix[]> {
       const made = mix("blend-circle-" + normalize(circle.anchor).replace(/\s+/g, "-"),
         "Mezcla · " + circle.anchor + " y afines",
         "Spotify y YouTube Music alrededor de " + [circle.anchor, ...circle.members.filter((m) => m !== circle.anchor)].slice(0, 3).join(", "),
-        blend([pool.filter((t) => t.source === "spotify" && inCircle(t)), [...radio, ...pool.filter((t) => t.source === "youtube" && inCircle(t))], fresh], 30));
+        blend([pool.filter((t) => t.source === "spotify" && inCircle(t)), [...radio, ...pool.filter((t) => t.source === "youtube" && inCircle(t))], fresh].map(shuffled), 30, others()));
       if (made && !mixes.some((m) => m.id === made.id)) mixes.splice(1, 0, made);
     }
   }
@@ -258,13 +283,13 @@ export async function generateBlendMixes(force = false): Promise<BlendMix[]> {
   const known = new Set(library.filter((t) => t.saved || stats[t.id]).map(songKey));
   const discovery = mix("blend-discover", "Descubrimiento cruzado",
     "Canciones nuevas para ti que recomiendan ambos algoritmos",
-    blend([radioTracks, spArtistTracks, ytHome], 30, known));
+    blend([radioTracks, spArtistTracks, ytHome], 30, new Set([...known, ...others()])));
   if (discovery) mixes.push(discovery);
 
   for (const r of radios.slice(0, 2)) {
     const made = mix("blend-radio-" + r.seed.videoId, "Radio de " + (stripTitleNoise(r.seed.title) || r.seed.title),
       "YouTube Music a partir de " + r.seed.artist + ", con tus favoritas de Spotify",
-      blend([r.tracks, spShort.filter((t) => trackFamily(t) && trackFamily(t) === trackFamily(r.seed))], 30));
+      blend([r.tracks, spShort.filter((t) => trackFamily(t) && trackFamily(t) === trackFamily(r.seed))], 30, others()));
     if (made) mixes.push(made);
   }
 

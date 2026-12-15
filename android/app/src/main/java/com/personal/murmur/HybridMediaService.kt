@@ -45,6 +45,11 @@ class HybridMediaService : MediaLibraryService() {
         var instance: HybridMediaService? = null
             private set
         const val SLEEP_AT_TRACK_END = -2
+        /** What a pocket can trigger on the lock screen's player (PocketGuard). */
+        private val TRANSPORT_COMMANDS = setOf(Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP, Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_MEDIA_ITEM,
+            Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD)
         /** Overlap used to hide AudioTrack start-up latency when tracks follow each other without Auto-Mix. */
         const val TAIL_HANDOFF_MS = 240L
         /** RMS below this (about -52 dBFS) counts as the silent tail many uploads end with. */
@@ -400,11 +405,16 @@ class HybridMediaService : MediaLibraryService() {
                 return Futures.immediateFuture(items)
             }
             override fun onConnect(session:MediaSession,controller:MediaSession.ControllerInfo)=MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(previousCommand).add(nextCommand).build()).build()
-            override fun onCustomCommand(session:MediaSession,controller:MediaSession.ControllerInfo,command:SessionCommand,args:Bundle):com.google.common.util.concurrent.ListenableFuture<SessionResult>{when(command.customAction){"murmur.previous"->previousNative();"murmur.next"->advanceNative();else->return com.google.common.util.concurrent.Futures.immediateFuture(SessionResult(androidx.media3.session.SessionError.ERROR_NOT_SUPPORTED))};return com.google.common.util.concurrent.Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))}
+            @Deprecated("Media3 keeps it as the place to refuse a command")
+            override fun onPlayerCommandRequest(session:MediaSession,controller:MediaSession.ControllerInfo,command:Int):Int =
+                if(command in TRANSPORT_COMMANDS && PocketGuard.blocksSystem(this@HybridMediaService,controller.packageName)) androidx.media3.session.SessionError.ERROR_PERMISSION_DENIED else SessionResult.RESULT_SUCCESS
+            override fun onCustomCommand(session:MediaSession,controller:MediaSession.ControllerInfo,command:SessionCommand,args:Bundle):com.google.common.util.concurrent.ListenableFuture<SessionResult>{if(PocketGuard.blocksSystem(this@HybridMediaService,controller.packageName))return com.google.common.util.concurrent.Futures.immediateFuture(SessionResult(androidx.media3.session.SessionError.ERROR_PERMISSION_DENIED));when(command.customAction){"murmur.previous"->previousNative();"murmur.next"->advanceNative();else->return com.google.common.util.concurrent.Futures.immediateFuture(SessionResult(androidx.media3.session.SessionError.ERROR_NOT_SUPPORTED))};return com.google.common.util.concurrent.Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))}
             override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
                 val key = if (android.os.Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
-                if(key?.keyCode in listOf(KeyEvent.KEYCODE_MEDIA_NEXT,KeyEvent.KEYCODE_MEDIA_PREVIOUS)){if(key?.action==KeyEvent.ACTION_UP){if(key.keyCode==KeyEvent.KEYCODE_MEDIA_NEXT)advanceNative()else previousNative()};return true}
-                if (key?.keyCode in listOf(KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) { if (key?.action == KeyEvent.ACTION_UP) { presses++; handler.removeCallbacks(headset); handler.postDelayed(headset, 420) }; return true }
+                // Media3 only delivers the press (ACTION_DOWN); waiting for the release left headphone buttons dead.
+                val pressed = key?.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0
+                if(key!=null && key.keyCode in listOf(KeyEvent.KEYCODE_MEDIA_NEXT,KeyEvent.KEYCODE_MEDIA_PREVIOUS)){if(pressed){if(key.keyCode==KeyEvent.KEYCODE_MEDIA_NEXT)advanceNative()else previousNative()};return true}
+                if (key?.keyCode in listOf(KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) { if (pressed) { presses++; handler.removeCallbacks(headset); handler.postDelayed(headset, 420) }; return true }
                 return super.onMediaButtonEvent(session, controllerInfo, intent)
             }
         }).setSessionActivity(open).build()
@@ -627,7 +637,9 @@ class HybridMediaService : MediaLibraryService() {
         // Gapless: the new song's level as it starts.
         if (fade == null && volumeFade?.isActive != true) primaryPlayer.volume = baseGain()
         configureEnhancer(primaryPlayer, target)
-        updateMediaButtons()
+        // This runs inside the player's own change notice. Replacing the session's player here would drop
+        // the session from that notice, and the lock screen would keep the previous song's title.
+        handler.post { updateMediaButtons() }
         emitNativeTrack(target)
     }
 
@@ -1000,10 +1012,22 @@ class HybridMediaService : MediaLibraryService() {
         configureEnhancer(primaryPlayer, track)
         if (fade == null && volumeFade?.isActive != true) primaryPlayer.volume = baseGain()
     }
+    private var pocketWatched = false
+    /**
+     * The player Android shows on the lock screen works without MURMUR's own screen: the proximity
+     * sensor has to be listening there too, and only there (locked, with a song loaded).
+     */
+    private fun watchPocket() {
+        val wanted = track != null && PocketGuard.enabled(this) && PocketGuard.locked(this)
+        if (wanted == pocketWatched) return
+        pocketWatched = wanted
+        if (wanted) PocketGuard.watch(this) else PocketGuard.unwatch(this)
+    }
     private val ticker = object : Runnable {
         override fun run() {
             if (::primaryPlayer.isInitialized) {
                 tickCount++
+                if (tickCount % 2 == 0L) watchPocket()
                 playingAnyThread = if (spotifyActive) spotifyIntegrated.playing else primaryPlayer.isPlaying
                 val duration = primaryPlayer.duration.takeIf { it > 0 } ?: 0L; val position = youtubePositionMs
                 // Progress wakes the WebView: every 500 ms on screen, every 2 s in the background,
@@ -1015,6 +1039,7 @@ class HybridMediaService : MediaLibraryService() {
                     lastProgress = progress
                     NativeEvents.emit("onPlaybackProgress", JSObject().put("trackId",track?.optString("id")).put("queueId",track?.optString("queueId")).put("positionMs", position).put("durationMs", duration))
                 }
+                if (!spotifyActive && primaryPlayer.isPlaying) YouTubeListening.tick(this@HybridMediaService, track, position)
                 val remaining = duration - position; val next = upcoming.firstOrNull()
                 val now = android.os.SystemClock.elapsedRealtime()
                 if ((primaryPlayer.isPlaying && !spotifyActive || spotifyActive && spotifyIntegrated.playing) &&
@@ -1066,5 +1091,5 @@ class HybridMediaService : MediaLibraryService() {
     }
     override fun onTaskRemoved(rootIntent: Intent?) { PlaybackRequests.next();pausePlayback();preparing?.cancel();stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();super.onTaskRemoved(rootIntent) }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
-    override fun onDestroy() { if(integratedDelegate.isInitialized())nativeIntegrated.shutdown();if(webDelegate.isInitialized())webIntegrated.shutdown();handler.removeCallbacksAndMessages(null); scope.cancel(); enhancers.values.forEach { runCatching { it.release() } }; session?.release(); primaryPlayer.release(); secondaryPlayer.release(); instance = null; MurmurWidget.sync(this); super.onDestroy() }
+    override fun onDestroy() { if(pocketWatched){pocketWatched=false;PocketGuard.unwatch(this)};if(integratedDelegate.isInitialized())nativeIntegrated.shutdown();if(webDelegate.isInitialized())webIntegrated.shutdown();handler.removeCallbacksAndMessages(null); scope.cancel(); enhancers.values.forEach { runCatching { it.release() } }; session?.release(); primaryPlayer.release(); secondaryPlayer.release(); instance = null; MurmurWidget.sync(this); super.onDestroy() }
 }

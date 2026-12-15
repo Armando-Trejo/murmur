@@ -1,10 +1,11 @@
 import { Audio, Auth, isNative } from "../native";
 import { db } from "./db";
 import { mergeSyncedTrack } from "./libraryEdit";
-import { parseFanUpload, normalize, stripTitleNoise } from "./FanUploadParser";
+import { parseFanUpload, normalize, stripTitleNoise, unknownArtist } from "./FanUploadParser";
 import { similarity } from "./SourceResolver";
 import type { QueueItem } from "./types";
 import { guestModeOn } from "./tasteGuard";
+import { learnFrom } from "./curator";
 export function hybridScore(
   tags: string[],
   spotify: Record<string, number>,
@@ -27,11 +28,13 @@ export async function recordListening(
   const existing = await db.tracks.get(track.id);
   // The queue's copy refreshes what the provider sends, never what the owner changed: a song taken
   // out of Guardadas, a corrected name, the album's cover or when it entered the library.
-  const { jamGuest: _guest, ...stored } = track;
+  const { jamGuest: _guest, pickedBy: _by, firstTime: _first, platformSet: _set, ...stored } = track;
+  const murmur = !!(track.smart || track.continuation) && !track.userQueued;
   await db.tracks.put(mergeSyncedTrack(existing, { ...stored, saved: existing?.saved ?? false }));
   // «Modo invitado», or a song a JAM guest added: kept in the history, never teaches taste (a ♥ still does).
   const guest = guestModeOn() || !!track.jamGuest;
-  await db.history.add({ trackId: track.id, at: Date.now(), seconds, skipped, ...(guest ? { guest } : {}) });
+  await db.history.add({ trackId: track.id, at: Date.now(), seconds, skipped, by: murmur ? "murmur" : "owner", ...(guest ? { guest } : {}) });
+  if (!guest) learnFrom(track, seconds, skipped);
   // A skip while a guest chooses the music says nothing about the owner's taste.
   if (skipped && seconds < 30 && !guest)
     for (const tag of track.tags) {
@@ -267,7 +270,6 @@ export function geniusLyricsUrl(track: QueueItem): string {
   return "https://genius.com/search?" + new URLSearchParams({ q: [title, artist].filter(Boolean).join(" ") });
 }
 
-const unknownArtist = /^artista (?:por identificar|no identificad[oa])$/i;
 /** Title and main artist as lyric catalogues index them (no "Official Video", features or "- Topic"). */
 export function lyricsQuery(track: Pick<QueueItem, "title" | "artist">) {
   const parsed = parseFanUpload(track.title);

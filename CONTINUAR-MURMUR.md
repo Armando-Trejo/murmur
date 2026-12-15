@@ -1,3 +1,7 @@
+# Continuidad de MURMUR
+
+El estado actual (2.21 en adelante) está en `CONTEXTO-SESION.md`. Aquí queda el historial hasta la 2.20.2.
+
 # Continuidad de MURMUR 2.20.2
 
 ## Estado de 2.20.2 (26 nov 2026, código 39)

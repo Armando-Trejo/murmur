@@ -1,9 +1,8 @@
 import { db } from "./db";
-import { Auth, isNative } from "../native";
 import { magicPicks } from "./magicShuffle";
-import { songKey } from "./blendMixes";
-import { youtubeTwin } from "./spotifyBridge";
-import { judgeHistory } from "./tasteGuard";
+import { sameUpload, songKey } from "./blendMixes";
+import { curate, rememberSuggested, suggestedLately } from "./curator";
+import { affinity, getTaste } from "./taste";
 import { normalize } from "./FanUploadParser";
 import { creditedArtists } from "../components/ArtistProfile";
 import type { HistoryEntry, QueueItem } from "./types";
@@ -17,24 +16,6 @@ export const CONTINUE_BATCH = 15;
 const lead = (artist: string) => normalize(creditedArtists(artist)[0] ?? artist);
 /** A JAM guest's song (not saved by the owner) never decides what MURMUR picks next. */
 const fromGuest = (t?: QueueItem) => !!t?.jamGuest && !t.saved;
-
-/* ---------- What was suggested lately: a new selection brings other songs ---------- */
-const SUGGESTED_KEY = "murmur.radioSuggested";
-const SUGGESTED_DAYS = 4;
-function suggestedLately(now = Date.now()): Map<string, number> {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SUGGESTED_KEY) || "{}") as Record<string, number>;
-    return new Map(Object.entries(raw).filter(([, at]) => now - at < SUGGESTED_DAYS * 86_400_000));
-  } catch { return new Map(); }
-}
-function rememberSuggested(tracks: QueueItem[], now = Date.now()) {
-  try {
-    const all = suggestedLately(now);
-    for (const t of tracks) all.set(songKey(t), now);
-    const kept = [...all.entries()].sort((a, b) => b[1] - a[1]).slice(0, 900);
-    localStorage.setItem(SUGGESTED_KEY, JSON.stringify(Object.fromEntries(kept)));
-  } catch { /* no storage (tests): nothing to remember */ }
-}
 
 /**
  * "Las que sueles escuchar después": songs the owner played (≥ 30 s, not skipped, not as a guest)
@@ -50,6 +31,8 @@ export function habitsAfter(seed: QueueItem, history: HistoryEntry[], library: M
     const same = here.id === seed.id || songKey(here) === songKey(seed);
     if (!same && lead(here.artist) !== artist) continue;
     const next = ordered[i + 1];
+    // What MURMUR put on by itself is not a habit: counting it made the same songs come back forever.
+    if (next.by === "murmur") continue;
     if (next.skipped || next.seconds < 30 || next.at - ordered[i].at > 20 * 60_000) continue;
     const track = library.get(next.trackId);
     if (!track || track.deleted || songKey(track) === songKey(seed)) continue;
@@ -59,13 +42,6 @@ export function habitsAfter(seed: QueueItem, history: HistoryEntry[], library: M
     counts.set(key, { track, times: (seen?.times ?? 0) + weight });
   }
   return [...counts.values()].sort((a, b) => b.times - a.times);
-}
-
-/** YouTube Music's radio after a song (with the owner's session it is their personal one: their taste). */
-async function radio(seed: QueueItem | undefined): Promise<QueueItem[]> {
-  if (!isNative || !seed?.videoId) return [];
-  const result = await Auth.youtubeCollection({ id: "RDAMVM" + seed.videoId }).catch(() => undefined);
-  return (result?.tracks ?? []).filter((t) => t.videoId !== seed.videoId);
 }
 
 /** A random pick of the list that still leans to its first songs (the closest to the seed). */
@@ -98,14 +74,22 @@ export function spread(tracks: QueueItem[], limit: number, perArtist = 2): Queue
 }
 
 /**
+ * The song the next ones should go with: the last one the OWNER chose, not MURMUR's own last pick.
+ * Following its own picks, one after another, is how the music used to drift away.
+ */
+export function anchorOf(queue: QueueItem[], current?: QueueItem): QueueItem | undefined {
+  const chosen = (t?: QueueItem) => !!t && !fromGuest(t) && (!!t.userQueued || !(t.smart || t.continuation));
+  if (chosen(current)) return current;
+  const at = current ? queue.findIndex((t) => (current.queueId ? t.queueId === current.queueId : t.id === current.id)) : -1;
+  const before = at >= 0 ? queue.slice(0, at + 1) : queue;
+  return [...before].reverse().find(chosen) ?? (fromGuest(current) ? [...before].reverse().find((t) => !fromGuest(t)) : undefined) ?? current;
+}
+
+/**
  * "La música no se detiene": what plays after a song on its own, a search, a voice request, an album
- * or a playlist, 15 songs at a time. In order of trust:
- * 1. what the owner usually plays after this song or artist (their own history);
- * 2. YouTube Music's radio for the song (personal with their session), sampled differently each time
- *    and leaning to artists the owner already listens to;
- * 3. related artists (Aleatorio mágico's sources) and songs heard lately.
- * Never a song already in the queue (nor another version of it), and songs suggested in the last days
- * only when nothing new is left, so pressing "aleatorio" again really brings other songs.
+ * or a playlist, 15 songs at a time, chosen by the curator (curator.ts) around the last song the
+ * owner chose. Never a song already in the queue (nor another version of it), nor one heard in the
+ * last days or suggested in the last weeks unless nothing else is left.
  */
 export async function continuationPicks(
   queue: QueueItem[],
@@ -115,60 +99,39 @@ export async function continuationPicks(
   avoid: QueueItem[] = [],
 ): Promise<QueueItem[]> {
   const used = new Set([...queue, ...avoid].map(songKey));
-  // A JAM guest's song does not steer the radio: the last song the owner chose does.
-  let seed = fromGuest(current) ? [...queue].reverse().find((t) => !fromGuest(t)) ?? current : current;
-  // A Spotify song has no YouTube radio of its own: seed the radio with its YouTube twin.
-  if (seed && !seed.videoId && seed.source === "spotify") {
-    const twin = await youtubeTwin(seed).catch(() => undefined);
-    if (twin) seed = { ...seed, videoId: twin.videoId };
-  }
+  const seed = anchorOf(queue, current);
   const own = queue.filter((t) => !fromGuest(t));
   const [history, library] = await Promise.all([
     db.history.orderBy("at").reverse().limit(3000).toArray().catch(() => [] as HistoryEntry[]),
     db.tracks.toArray().catch(() => [] as QueueItem[]),
   ]);
   const byId = new Map(library.map((t) => [t.id, t]));
-  const taste = judgeHistory(history, library).established;
   const lately = suggestedLately();
   const fresh = (t: QueueItem) => !lately.has(songKey(t));
+  const habits = seed ? sampleLeaning(habitsAfter(seed, history, byId).map((h) => h.track).filter((t) => !used.has(songKey(t))), 4) : [];
+  // Another song of what the owner was playing (the playlist, the album) widens the search.
+  const chosen = own.filter((t) => t !== seed && !t.smart && !t.continuation && songKey(t) !== (seed ? songKey(seed) : "")).slice(-12);
+  // After a long while on one song, a pick that was heard to the end opens the next branch.
+  const liked = new Set(history.slice(0, 60).filter((e) => e.by === "murmur" && !e.guest && !e.skipped && e.seconds >= 90).map((e) => e.trackId));
+  const welcomed = own.filter((t) => (t.smart || t.continuation) && liked.has(t.id));
+  const branches = chosen.length ? chosen : welcomed;
+  const other = branches[Math.floor(Math.random() * branches.length)];
 
-  // 1. Habits: up to a third of the selection.
-  const habits = seed ? habitsAfter(seed, history, byId).filter((h) => !used.has(songKey(h.track))) : [];
-  const habitPicks = sampleLeaning(habits.map((h) => h.track), Math.ceil(count / 3));
-
-  // 2. The song's radio, plus the radio of one of those habits for variety.
-  const [first, second] = await Promise.all([radio(seed), radio(habitPicks[0])]);
-  const radioPool = [...first, ...sampleLeaning(second, 12)].filter((t) => !used.has(songKey(t)));
-  const liked = (t: QueueItem) => taste.has(lead(t.artist));
-  // New songs first, those by artists the owner listens to a little ahead.
-  const ranked = (list: QueueItem[]) => [
-    ...sampleLeaning(list.filter((t) => fresh(t) && liked(t)), count),
-    ...sampleLeaning(list.filter((t) => fresh(t) && !liked(t)), count),
-  ];
   const picks: QueueItem[] = [];
   const add = (track: QueueItem) => {
     const key = songKey(track);
-    if (used.has(key) || picks.length >= count * 2) return;
+    if (picks.length >= count || [...used].some((u) => sameUpload(u, key))) return;
     used.add(key);
     picks.push(track);
   };
-  habitPicks.forEach(add);
-  // Mix the owner's artists and discoveries: about two of theirs for each new one.
-  const mine = ranked(radioPool).filter(liked);
-  const discover = ranked(radioPool).filter((t) => !liked(t));
-  while ((mine.length || discover.length) && picks.length < count * 2) {
-    if (mine.length) add(mine.shift()!);
-    if (mine.length) add(mine.shift()!);
-    if (discover.length) add(discover.shift()!);
-  }
-  // 3. Related artists and recent songs when the radio fell short.
-  if (picks.length < count) (await magicPicks(own.slice(-12), seed, count).catch(() => [])).filter(fresh).forEach(add);
-  if (picks.length < count) (await recent().catch(() => [])).filter(fresh).forEach(add);
-  // Still short: songs already suggested lately are better than silence.
-  if (picks.length < count) radioPool.forEach(add);
-  const chosen = spread(picks, count, seed && taste.has(lead(seed.artist)) ? 3 : 2);
-  rememberSuggested(chosen);
-  return chosen.map((track) => ({ ...track, smart: true, continuation: true, userQueued: undefined, jamGuest: undefined }));
+  if (seed) (await curate(seed, { count, used: new Set(used), other, habits, history, library: byId }).catch(() => [])).forEach(add);
+  // Offline or a seed nobody knows: the owner's habits, related artists and what was heard lately.
+  if (picks.length < count) habits.filter(fresh).forEach(add);
+  if (picks.length < count) (await magicPicks(own.slice(-12), seed, count - picks.length).catch(() => [])).filter(fresh).forEach(add);
+  if (picks.length < Math.min(count, 3)) (await recent().catch(() => [])).filter(fresh).forEach(add);
+  const result = spread(picks, count, 3);
+  rememberSuggested(result);
+  return result.map((track) => ({ ...track, smart: true, continuation: true, userQueued: undefined, jamGuest: undefined }));
 }
 
 /** Songs heard for more than 30 s lately (not as a guest), newest first, one entry per song. */
@@ -193,13 +156,22 @@ export async function moodPicks(mood: Mood, queue: QueueItem[], count: number, a
   // Loaded on demand: the voice router depends on the player.
   const { moodForYou } = await import("./VoiceCommandRouter");
   const used = new Set(queue.map(songKey));
-  const { tracks } = await moodForYou(mood).catch(() => ({ tracks: [] as QueueItem[] }));
+  const [{ tracks }, taste] = await Promise.all([moodForYou(mood).catch(() => ({ tracks: [] as QueueItem[] })), getTaste()]);
+  const lately = suggestedLately();
+  // The owner's artists and the ones close to them first, and what was not suggested lately; the
+  // mood's popular songs only when there is nothing else.
+  const ranked = tracks.map((t, i) => ({ t, r: affinity(taste, t.artist) * 1.4 - i / Math.max(60, tracks.length) - (lately.has(songKey(t)) ? 1 : 0) + Math.random() * 0.35 }))
+    .sort((a, b) => b.r - a.r);
   const out: QueueItem[] = [];
-  for (const t of tracks) {
+  const perArtist = new Map<string, number>();
+  for (const { t } of ranked) {
     const key = songKey(t);
-    if (used.has(key) || out.length >= count) continue;
+    const n = perArtist.get(lead(t.artist)) ?? 0;
+    if (used.has(key) || n >= 3 || out.length >= count) continue;
     used.add(key);
+    perArtist.set(lead(t.artist), n + 1);
     out.push({ ...t, mood: mood.spoken, moodKey: mood.key, moodAsked: asked || undefined, continuation: true });
   }
+  rememberSuggested(out);
   return out;
 }

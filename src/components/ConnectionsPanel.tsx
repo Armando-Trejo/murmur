@@ -13,6 +13,7 @@ import { Auth, isNative, type ConnectionStatus } from "../native";
 import { syncSpotifyLibrary } from "../core/SpotifyLibrary";
 import { importYouTubeLibrary } from "../core/YouTubeLibrary";
 import { SPOTIFY_CLIENT_ID, SPOTIFY_REDIRECT_URI } from "../config";
+import { platformBalance, setPlatformBalance } from "../core/platforms";
 import { setSpotifyViaYouTube, settleSpotifyRoute, spotifyViaYouTube } from "../core/spotifyBridge";
 import { SpotifySetup } from "./SpotifySetup";
 
@@ -34,6 +35,7 @@ export function ConnectionsPanel({
   );
   const [busy, setBusy] = useState("");
   const [viaMurmur, setViaMurmur] = useState(spotifyViaYouTube);
+  const [balance, setBalance] = useState(platformBalance);
   const [configurationOpen, setConfigurationOpen] = useState(false);
   const clientReady = /^[a-f0-9]{32}$/i.test(clientId);
   const [progress, setProgress] = useState("");
@@ -254,6 +256,23 @@ export function ConnectionsPanel({
                 </button>
               );
             })}
+          </div>
+        )}
+        {status.spotify && status.youtube && !viaMurmur && (
+          <div className="spotify-route" role="radiogroup" aria-label="Qué plataforma pone la música que agrega MURMUR">
+            <span className="route-title">Lo que MURMUR agrega solo</span>
+            {([
+              ["balanced", "Mitad y mitad", "Alterna Spotify y YouTube Music, para que los dos sigan aprendiendo tu gusto."],
+              ["spotify", "Preferir Spotify", "Usa Spotify siempre que tenga la canción."],
+              ["youtube", "Preferir YouTube Music", "Usa YouTube Music siempre que tenga la canción."],
+            ] as const).map(([value, title, detail]) => (
+              <button key={value} role="radio" aria-checked={balance === value} className={"route-option" + (balance === value ? " selected" : "")}
+                onClick={() => { setPlatformBalance(value); setBalance(value); }}>
+                <span className="route-dot" aria-hidden="true">{balance === value && <Check size={14} />}</span>
+                <span><strong>{title}</strong><small>{detail}</small></span>
+              </button>
+            ))}
+            <p className="help-copy">Lo que tú eliges suena desde donde lo elegiste. El corazón guarda la canción en las dos cuentas.</p>
           </div>
         )}
         <details

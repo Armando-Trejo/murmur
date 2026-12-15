@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
@@ -29,6 +30,8 @@ class MusicVisualActivity : Activity() {
     companion object {
         /** Opened by MainActivity when the screen turns off during playback: acts as the lock-screen cover. */
         const val EXTRA_LOCKSCREEN = "lockscreen"
+        /** The controls close again after this long without a touch. */
+        private const val RELOCK_MS = 12_000L
     }
     private enum class Control { Close, Back, Play, Next }
     /** Close on the lock screen asks for the unlock first, then returns to MURMUR. */
@@ -60,6 +63,36 @@ class MusicVisualActivity : Activity() {
     /** Opciones › «Bloquear la barra en la pantalla musical»: the bar only shows progress. */
     private var seekLocked = false
     private var coverKey: String? = null
+    private lateinit var transport: View
+    private lateinit var slide: SlideToControl
+    /** «Protección de bolsillo»: over the lock screen the controls stay closed until they are slid open. */
+    private var guarded = false
+    private val relock = Runnable { if (active) guard(PocketGuard.enabled(this) && PocketGuard.locked(this)) }
+    private fun guard(on: Boolean) {
+        guarded = on
+        handler.removeCallbacks(relock)
+        slide.reset()
+        slide.visibility = if (on) View.VISIBLE else View.GONE
+        transport.visibility = if (on) View.INVISIBLE else View.VISIBLE
+        showSeekLock()
+        if (!on) handler.postDelayed(relock, RELOCK_MS)
+    }
+    private fun showSeekLock() {
+        val fixed = seekLocked || guarded
+        // Locked: a plain progress line, no thumb to catch a stray touch.
+        timeline.thumbTintList = ColorStateList.valueOf(if (fixed) Color.TRANSPARENT else accent)
+        timeline.isEnabled = durationMs > 0 && !fixed
+        timeline.contentDescription = if (fixed) "Posición de reproducción (bloqueada)" else "Posición de reproducción"
+    }
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        // In the pocket: nothing on this screen counts while the phone is covered.
+        if (PocketGuard.enabled(this) && PocketGuard.covered() && PocketGuard.locked(this)) {
+            if (event.actionMasked != MotionEvent.ACTION_DOWN) super.dispatchTouchEvent(MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL })
+            return true
+        }
+        if (!guarded) { handler.removeCallbacks(relock); handler.postDelayed(relock, RELOCK_MS) }
+        return super.dispatchTouchEvent(event)
+    }
     private var artworkJob: Job? = null
     private val accent = 0xFFE6DAFF.toInt()
     private val secondary = 0xFFB9B3C5.toInt()
@@ -92,7 +125,7 @@ class MusicVisualActivity : Activity() {
             durationMs = reportedDuration.takeIf { it > 0L }
                 ?: (data?.optDouble("duration", 0.0)?.times(1000)?.toLong() ?: 0L)
             val fraction = if (durationMs > 0) (position.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
-            timeline.isEnabled = durationMs > 0 && !seekLocked
+            timeline.isEnabled = durationMs > 0 && !seekLocked && !guarded
             if (!seeking) {
                 timeline.progress = (fraction * 1000).roundToInt()
                 elapsed.updateText(formatTime(position))
@@ -259,7 +292,12 @@ class MusicVisualActivity : Activity() {
         controls.addView(TransportButton(Control.Next, "Siguiente") {
             HybridMediaService.instance?.advanceNative()
         }, LinearLayout.LayoutParams(dp(if (wide) 54 else 64), dp(64)))
-        addView(controls, LinearLayout.LayoutParams(-1, dp(90)))
+        transport = controls
+        slide = SlideToControl(this@MusicVisualActivity, accent) { guard(false) }.apply { visibility = View.GONE }
+        addView(FrameLayout(this@MusicVisualActivity).apply {
+            addView(controls, FrameLayout.LayoutParams(-1, -1))
+            addView(slide, FrameLayout.LayoutParams(-1, -1))
+        }, LinearLayout.LayoutParams(-1, dp(90)))
     }
 
     private var clockText = ""
@@ -363,10 +401,9 @@ class MusicVisualActivity : Activity() {
     override fun onResume() {
         super.onResume()
         seekLocked = VisualSeekLock.locked(this)
-        // Locked: a plain progress line, no thumb to catch a stray touch.
-        timeline.thumbTintList = ColorStateList.valueOf(if (seekLocked) Color.TRANSPARENT else accent)
-        timeline.contentDescription = if (seekLocked) "Posición de reproducción (bloqueada)" else "Posición de reproducción"
         active = true
+        PocketGuard.watch(this)
+        guard(PocketGuard.enabled(this) && PocketGuard.locked(this))
         art.allowMotion = ValueAnimator.areAnimatorsEnabled()
         art.running = true
         title.ellipsize = if (art.allowMotion) TextUtils.TruncateAt.MARQUEE else TextUtils.TruncateAt.END
@@ -382,6 +419,8 @@ class MusicVisualActivity : Activity() {
 
     override fun onPause() {
         active = false
+        PocketGuard.unwatch(this)
+        handler.removeCallbacks(relock)
         art.running = false
         controlsPanel.animate().cancel()
         controlsPanel.alpha = 1f

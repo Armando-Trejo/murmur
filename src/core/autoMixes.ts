@@ -1,23 +1,23 @@
-import { Audio, Auth, Voice, isNative } from "../native";
+import { isNative } from "../native";
 import { tasteHistory } from "./tasteGuard";
 import { db } from "./db";
 import { normalize } from "./FanUploadParser";
 import { creditedArtists } from "../components/ArtistProfile";
-import { unwrapSpotifyTrack } from "./SpotifyLibrary";
 import { generateBlendMixes, songKey } from "./blendMixes";
+import { because, discovery, hiddenGems, liveByYours, mixContext, newArtists, recentSeeds, rediscover, releases, type MadeMix, type MixContext } from "./discoverMixes";
+import { getTaste } from "./taste";
 import type { HistoryEntry, Playlist, QueueItem } from "./types";
 
 /**
  * "Hecho para ti": playlists MURMUR keeps up to date by itself.
  *
- * - Descubrimiento diario: 10 songs you have never played or saved, renewed every day.
- * - Descubrimiento semanal: 20 songs, renewed every Monday, never repeating the daily ones.
+ * - Descubrimiento diario and semanal: only songs not heard or saved on Spotify, YouTube Music or here.
+ * - The rest of the row (discoverMixes.ts): new from your artists, artists you miss, live takes by
+ *   yours, because you played…, hidden songs and old favourites. Each renews on its own clock.
  * - Mezclas MURMUR (blendMixes.ts), refreshed twice a day.
  *
  * It learns from what you do: full listens and saves raise an artist, quick skips lower it, and a
- * skipped recommendation stops that artist from being suggested again soon. Candidates come from the
- * providers' algorithms (YouTube Music radio after your songs, Spotify's catalogue around related
- * artists); the on-device sentence model, when downloaded, ranks them against your taste.
+ * skipped recommendation stops that artist from being suggested again soon.
  */
 
 export const DAILY_ID = "auto:discover-daily";
@@ -25,10 +25,18 @@ export const WEEKLY_ID = "auto:discover-weekly";
 export const AUTO_PREFIX = "auto:";
 const STATE_KEY = "auto:state:v1";
 
+/** Raised when the playlists start being made another way: the ones from before are renewed at once. */
+const RECIPE = 4;
+
 interface AutoState {
+  recipe?: number;
   daily?: string; // day key of the last daily build
   weekly?: string; // week key of the last weekly build
   blends?: number; // time of the last blend refresh
+  /** When each of the other playlists was last made. */
+  built?: Record<string, number>;
+  /** When each artist last started a playlist, so the next ones start from others. */
+  seeds?: Record<string, number>;
   /** Every song ever recommended, with the day it was suggested, to learn from what happened next. */
   suggested: Record<string, { at: number; artist: string }>;
 }
@@ -72,9 +80,6 @@ async function settle<T>(promise: Promise<T>): Promise<T | undefined> {
   try { return await promise; } catch { return undefined; }
 }
 
-const spotifyTracks = (items: unknown) =>
-  (Array.isArray(items) ? items : []).map(unwrapSpotifyTrack).filter((t): t is QueueItem => !!t);
-
 /** Picks songs by score, at most `perArtist` per artist, never two in a row by the same artist. */
 export function pickDiscoveries(scored: { track: QueueItem; score: number }[], count: number, perArtist: number, exclude: Set<string>) {
   const out: QueueItem[] = [];
@@ -98,87 +103,6 @@ export function pickDiscoveries(scored: { track: QueueItem; score: number }[], c
   return out;
 }
 
-async function candidates(weight: Map<string, number>, library: QueueItem[], history: HistoryEntry[]) {
-  const favourites = [...weight.entries()].filter(([, w]) => w > 0).sort((a, b) => b[1] - a[1]).map(([a]) => a);
-  const disliked = new Set([...weight.entries()].filter(([, w]) => w <= -3).map(([a]) => a));
-  const names = new Map(library.map((t) => [artistKey(t.artist), creditedArtists(t.artist)[0] ?? t.artist]));
-  const topNames = favourites.slice(0, 6).map((a) => names.get(a) ?? a);
-
-  // Related artists you do not play yet (Deezer's graph through the native lookup).
-  const related = new Map<string, number>();
-  for (const [rank, name] of topNames.entries()) {
-    const info = await settle(Audio.lookupArtist({ artist: name }));
-    for (const other of info?.related ?? []) {
-      const key = artistKey(other);
-      if (!weight.has(key) && !disliked.has(key)) related.set(other, (related.get(other) ?? 0) + (6 - rank));
-    }
-  }
-  const relatedNames = [...related.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n).slice(0, 8);
-
-  // YouTube Music's radio after your most played YouTube songs.
-  const stats = new Map<string, number>();
-  for (const h of history) if (h.seconds >= 60) stats.set(h.trackId, (stats.get(h.trackId) ?? 0) + 1);
-  const seeds = library.filter((t) => t.videoId && stats.get(t.id)).sort((a, b) => (stats.get(b.id) ?? 0) - (stats.get(a.id) ?? 0))
-    .filter((t, i, all) => all.findIndex((x) => artistKey(x.artist) === artistKey(t.artist)) === i).slice(0, 3);
-  const radio = (await Promise.all(seeds.map(async (seed) =>
-    (await settle(Auth.youtubeCollection({ id: "RDAMVM" + seed.videoId })))?.tracks ?? []))).flat();
-
-  // Spotify's catalogue for the related artists, and YouTube Music songs for the same names.
-  const fromSpotify = (await Promise.all(relatedNames.slice(0, 6).map(async (name) =>
-    spotifyTracks((await settle(Auth.spotifyRequest({ path: "/search?type=track&limit=5&q=" + encodeURIComponent(`artist:"${name}"`) })))?.data?.tracks?.items)))).flat();
-  const fromYouTube = (await Promise.all(relatedNames.slice(0, 4).map(async (name) =>
-    ((await settle(Auth.youtubeSongs({ query: name })))?.songs ?? []).slice(0, 4).map((s): QueueItem => ({
-      id: "yt:" + s.videoId, videoId: s.videoId, source: "youtube", title: s.title, artist: s.artist || name,
-      duration: s.duration > 0 ? s.duration : 0, artworkUrl: s.artworkUrl, tags: [],
-    }))))).flat();
-
-  return { radio, fromSpotify, fromYouTube, related, relatedNames, disliked, topNames };
-}
-
-/** The local sentence model, when installed, rates how close each candidate sits to your taste. */
-async function semanticScores(topNames: string[], pool: QueueItem[]) {
-  const scores = new Map<string, number>();
-  if (!topNames.length || !pool.length) return scores;
-  const ranked = await settle(Voice.rankTags({
-    query: "música como " + topNames.slice(0, 6).join(", "),
-    tags: pool.slice(0, 200).map((t) => `${creditedArtists(t.artist)[0] ?? t.artist} — ${t.title}`),
-  }));
-  ranked?.ranked?.forEach(({ text, score }) => scores.set(text, score));
-  return scores;
-}
-
-async function buildDiscoveries(state: AutoState, wantDaily: boolean, wantWeekly: boolean) {
-  const [history, library] = await Promise.all([db.history.toArray(), db.tracks.toArray()]);
-  const weight = tasteProfile(history, library, state.suggested);
-  const { radio, fromSpotify, fromYouTube, related, disliked, topNames } = await candidates(weight, library, tasteHistory(history, library, state.suggested));
-  const known = new Set([
-    ...library.filter((t) => t.saved).map(songKey),
-    ...history.map((h) => library.find((t) => t.id === h.trackId)).filter((t): t is QueueItem => !!t).map(songKey),
-  ]);
-  const pool = [...radio, ...fromSpotify, ...fromYouTube].filter((t) => !disliked.has(artistKey(t.artist)) && !known.has(songKey(t)));
-  if (!pool.length) return {};
-  const semantic = await semanticScores(topNames, pool);
-  const inRadio = new Set(radio.map(songKey));
-  const relatedKeys = new Map([...related.entries()].map(([n, w]) => [artistKey(n), w]));
-  const maxRelated = Math.max(1, ...relatedKeys.values());
-  const recentlySuggested = new Set(Object.entries(state.suggested).filter(([, s]) => Date.now() - s.at < 21 * 86_400_000).map(([id]) => id));
-  const scored = pool.map((track) => {
-    const key = artistKey(track.artist);
-    const label = `${creditedArtists(track.artist)[0] ?? track.artist} — ${track.title}`;
-    const score =
-      (inRadio.has(songKey(track)) ? 0.35 : 0) + // YouTube's own algorithm chose it after your songs
-      0.3 * ((relatedKeys.get(key) ?? 0) / maxRelated) + // close to artists you love
-      0.25 * (semantic.get(label) ?? 0.3) + // the local model's opinion
-      0.1 * Math.min(1, Math.max(0, weight.get(key) ?? 0) / 5) - // a little familiarity
-      (recentlySuggested.has(track.id) ? 0.5 : 0) + // keep it fresh
-      Math.random() * 0.05; // small variety between days
-    return { track, score };
-  });
-  const daily = wantDaily ? pickDiscoveries(scored, 10, 1, new Set()) : undefined;
-  const weekly = wantWeekly ? pickDiscoveries(scored, 20, 2, new Set((daily ?? []).map(songKey))) : undefined;
-  return { daily, weekly };
-}
-
 async function savePlaylist(id: string, title: string, subtitle: string, tracks: QueueItem[]) {
   const playlist: Playlist = {
     id, title, subtitle, source: "hybrid", kind: "playlist",
@@ -194,11 +118,25 @@ async function savePlaylist(id: string, title: string, subtitle: string, tracks:
   });
 }
 
+/** Every playlist of the row besides the blends: how often it renews, and how it is made. */
+const HOURS = 3_600_000;
+const PLAN: { id: string; every: number; make: (ctx: MixContext) => Promise<MadeMix | undefined> | MadeMix }[] = [
+  { id: "auto:releases", every: 24 * HOURS, make: releases },
+  { id: "auto:new-artists", every: 40 * HOURS, make: newArtists },
+  { id: "auto:because-1", every: 20 * HOURS, make: async (ctx) => { const [seed] = recentSeeds(ctx, 1); return seed && because(ctx, seed); } },
+  { id: "auto:live", every: 44 * HOURS, make: liveByYours },
+  { id: "auto:gems", every: 30 * HOURS, make: hiddenGems },
+  { id: "auto:because-2", every: 20 * HOURS, make: async (ctx) => { const [seed] = recentSeeds(ctx, 1); return seed && because(ctx, seed); } },
+  { id: "auto:rediscover", every: 68 * HOURS, make: rediscover },
+];
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
 let running: Promise<void> | undefined;
 
 /**
- * Renews whatever is due: the daily discovery once per day, the weekly one once per week, the blends
- * twice a day. Cheap when nothing is due. `force` rebuilds everything (the refresh button).
+ * Renews whatever is due: the daily discovery once per day, the weekly one once per week, the rest every
+ * one to three days. Cheap when nothing is due. `force` rebuilds everything (the refresh button).
+ * Each playlist is saved as soon as it is ready, and one that fails keeps the version it had.
  */
 export function refreshAutoMixes(force = false) {
   running ??= (async () => {
@@ -207,40 +145,79 @@ export function refreshAutoMixes(force = false) {
       // Retire the fixed mixes of the first versions; these playlists replace them.
       await db.playlists.bulkDelete(["local:mix:daily", "local:mix:bridge", "local:mix:radar"]).catch(() => {});
       const state = ((await db.settings.get(STATE_KEY))?.value as AutoState | undefined) ?? { suggested: {} };
+      const now = Date.now();
+      if (state.recipe !== RECIPE) {
+        state.recipe = RECIPE;
+        state.daily = state.weekly = state.blends = undefined;
+        // "Made long ago", not "never made": without a connection the ones from before stay.
+        state.built = Object.fromEntries(PLAN.map((p) => [p.id, 1]));
+      }
+      state.built ??= {};
+      state.seeds ??= {};
       const wantDaily = force || state.daily !== dayKey();
       const wantWeekly = force || state.weekly !== weekKey();
-      if (wantDaily || wantWeekly) {
-        const { daily, weekly } = await buildDiscoveries(state, wantDaily, wantWeekly);
-        const now = Date.now();
-        if (daily?.length) {
-          await savePlaylist(DAILY_ID, "Descubrimiento diario", "10 canciones nuevas para ti · se renueva cada día", daily);
-          state.daily = dayKey();
-          daily.forEach((t) => (state.suggested[t.id] = { at: now, artist: t.artist }));
-        }
-        if (weekly?.length) {
-          await savePlaylist(WEEKLY_ID, "Descubrimiento semanal", "20 canciones nuevas · se renueva cada lunes", weekly);
-          state.weekly = weekKey();
-          weekly.forEach((t) => (state.suggested[t.id] = { at: now, artist: t.artist }));
-        }
-        // Forget suggestions older than 90 days.
+      const due = PLAN.filter((p) => force || now - (state.built![p.id] ?? 0) > p.every);
+      const keep = () => db.settings.put({ key: STATE_KEY, value: state });
+      if (wantDaily || wantWeekly || due.length) {
+        // Forget suggestions older than 90 days, and the artists that rested enough.
         for (const [id, s] of Object.entries(state.suggested)) if (now - s.at > 90 * 86_400_000) delete state.suggested[id];
+        for (const [key, at] of Object.entries(state.seeds)) if (now - at > 20 * 86_400_000) delete state.seeds[key];
+        const taste = await getTaste();
+        const library = await db.tracks.toArray();
+        const weight = tasteProfile(await db.history.toArray(), library, state.suggested);
+        const disliked = new Set([...weight.entries()].filter(([, w]) => w <= -3).map(([a]) => a));
+        const byId = new Map(library.map((t) => [t.id, t]));
+        const lately = new Set<string>();
+        for (const [id, s] of Object.entries(state.suggested)) {
+          const track = byId.get(id);
+          if (track && now - s.at < 45 * 86_400_000) lately.add(songKey(track));
+        }
+        const ctx = await mixContext(taste, disliked, lately, state.seeds, now);
+        const save = async (id: string, title: string, subtitle: string, tracks: QueueItem[], news = true) => {
+          await savePlaylist(id, title, subtitle, tracks);
+          state.built![id] = now;
+          for (const t of tracks) {
+            // The same song never sits in two of these playlists.
+            ctx.shown.add(songKey(t));
+            if (news) state.suggested[t.id] = { at: now, artist: t.artist };
+          }
+          await keep();
+        };
+        if (Object.keys(taste.artists).length) {
+          if (wantDaily) {
+            const daily = await settle(discovery(ctx, 15));
+            if (daily && daily.length >= 6) { state.daily = dayKey(); await save(DAILY_ID, "Descubrimiento diario", "Nada que hayas oído · se renueva cada día", daily); }
+          }
+          if (wantWeekly) {
+            const weekly = await settle(discovery(ctx, 30));
+            if (weekly && weekly.length >= 10) { state.weekly = weekKey(); await save(WEEKLY_ID, "Descubrimiento semanal", "Nada que hayas oído · se renueva cada lunes", weekly); }
+          }
+          for (const plan of due) {
+            const made = await settle(Promise.resolve().then(() => plan.make(ctx)));
+            if (made && made.tracks.length >= 8) await save(plan.id, made.title, made.subtitle, made.tracks, plan.id !== "auto:rediscover");
+            else if (!state.built[plan.id]) await db.playlists.delete(plan.id).catch(() => {});
+            // A breath between playlists: the providers limit how many searches arrive at once.
+            await pause(1200);
+          }
+        }
       }
-      if (force || !state.blends || Date.now() - state.blends > 12 * 3_600_000) {
-        const blends = await settle(generateBlendMixes(force));
+      if (force || !state.blends || Date.now() - state.blends > 12 * HOURS) {
+        const blends = await settle(generateBlendMixes(force || !state.blends));
         if (blends?.length) {
-          const keep = new Set<string>();
-          for (const mix of blends) {
+          const kept = new Set<string>();
+          // The radios and the crossed discovery are what the playlists above do better.
+          for (const mix of blends.filter((m) => !/^blend-(radio|discover)/.test(m.id)).slice(0, 4)) {
             const id = AUTO_PREFIX + mix.id;
-            keep.add(id);
+            kept.add(id);
             await savePlaylist(id, mix.title, mix.subtitle, mix.tracks);
           }
           // Drop blends that no longer exist (a circle of artists that changed).
-          const stale = (await db.playlists.toArray()).filter((p) => p.id.startsWith(AUTO_PREFIX + "blend-") && !keep.has(p.id)).map((p) => p.id);
+          const stale = (await db.playlists.toArray()).filter((p) => p.id.startsWith(AUTO_PREFIX + "blend-") && !kept.has(p.id)).map((p) => p.id);
           if (stale.length) await db.playlists.bulkDelete(stale);
           state.blends = Date.now();
         }
       }
-      await db.settings.put({ key: STATE_KEY, value: state });
+      await keep();
     } finally {
       running = undefined;
     }

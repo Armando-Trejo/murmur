@@ -4,7 +4,8 @@ import { recordListening } from "./DiscoveryEngine";
 import { parseChapters } from "./FanUploadParser";
 import { db } from "./db";
 import { SelectionTimer } from "./PlaybackMetrics";
-import { anotherVersion, bridged, setSpotifyViaYouTube, spotifyViaYouTube, youtubeTwin } from "./spotifyBridge";
+import { anotherVersion, bridged, restSpotify, spotifyViaYouTube, youtubeTwin } from "./spotifyBridge";
+import { notePlatform, onSpotify, shareOut } from "./platforms";
 import { interleaveMagic } from "./magicShuffle";
 import { CONTINUE_BATCH, CONTINUE_WHEN_LEFT, continuationPicks, moodPicks } from "./continuation";
 import { moodByKey, nextMood } from "./moods";
@@ -318,11 +319,11 @@ export class AudioOrchestrator {
         return;
       this.loadedId = "";
       // Spotify refused its own playback here: play the YouTube Music twin with MURMUR's engine
-      // from now on (no Spotify app needed), starting with this same song.
+      // for now (no Spotify app needed), starting with this same song.
       if (event.code === "SPOTIFY_RETRY_YOUTUBE") {
-        // A route that can never work here is remembered; a single failing song plays its twin once.
-        if (event.permanent === false) this.twinOnce = this.current.queueId ?? "";
-        else setSpotifyViaYouTube(true);
+        // A player that cannot start rests for a while; a single failing song plays its twin once.
+        this.twinOnce = this.current.queueId ?? "";
+        if (event.permanent !== false) restSpotify();
         this.update({ error: "", errorCode: "", loading: true, playing: false });
         void this.playCurrent();
         return;
@@ -354,7 +355,9 @@ export class AudioOrchestrator {
         this.clearLoadingTimer();
         const previous = this.current;
         const position = this.state.position;
-        if (previous) void recordListening(previous, position, false);
+        // Passed on from the notification, the headphones or the lock screen: that is a skip too.
+        if (previous && previous.queueId !== this.state.queue[index].queueId)
+          this.finished(previous, position, position < 30 && previous.duration > 45 && index > this.state.index);
         this.loadedId = e.prepared === false ? "" : e.id;
         this.loadedSource = this.state.queue[index].source;
         if (e.transport) this.spotifyTransport = e.transport;
@@ -369,6 +372,7 @@ export class AudioOrchestrator {
           deviceName: e.transport === "integrated" ? "MURMUR · Integrado" : "",
         });
         this.scheduleContinuation();
+        void this.bridgeUpcoming();
       }
     });
     await Audio.addListener("onTrackError", (event) => {
@@ -450,21 +454,40 @@ export class AudioOrchestrator {
     this.originalOrder = [];
     await this.playCurrent();
   }
-  /** Resolves the YouTube twins of the next Spotify entries so the native queue can preload them. */
-  private async bridgeUpcoming(count = 3) {
+  /**
+   * Gets the next songs ready. Without Spotify's player, its songs get their YouTube Music twin. With
+   * it, what MURMUR added is shared between both platforms; what the listener chose stays as it is.
+   */
+  private async bridgeUpcoming(count = 4) {
     const generation = this.generation;
-    const pending = this.state.queue.slice(this.state.index + 1, this.state.index + 1 + count)
-      .filter((t) => t.source === "spotify");
+    const start = this.state.index + 1;
+    // The next song may already be loading for the mix: it is left alone near the end of this one.
+    const ending = this.state.duration > 0 && this.state.duration - this.state.position < 25;
+    const upcoming = this.state.queue.slice(start + (ending ? 1 : 0), start + count);
+    const viaYouTube = spotifyViaYouTube();
+    const movable = (t: QueueItem) => !!(t.smart || t.continuation) && !t.userQueued && !t.jamGuest && !t.saved && !t.offlinePath && !t.platformSet;
+    const wanted = viaYouTube ? upcoming.map(() => "youtube" as const)
+      : shareOut(upcoming.map((t) => movable(t) ? undefined : t.source === "spotify" ? "spotify" : "youtube"));
     let changed = false;
-    for (const entry of pending) {
-      const twin = await youtubeTwin(entry).catch(() => undefined);
-      if (generation !== this.generation || !twin) continue;
+    for (const [i, entry] of upcoming.entries()) {
+      if (!viaYouTube && !movable(entry)) continue;
+      if (viaYouTube && entry.source !== "spotify") continue;
+      let next: QueueItem | undefined = entry;
+      if (entry.source !== wanted[i]) {
+        if (wanted[i] === "spotify") next = await onSpotify(entry).catch(() => undefined);
+        else {
+          const twin = await youtubeTwin(entry).catch(() => undefined);
+          next = twin && bridged(entry, twin);
+        }
+      }
+      if (generation !== this.generation) return;
+      const at = this.state.queue.findIndex((t) => t.queueId === entry.queueId);
+      if (at <= this.state.index || this.state.queue[at].source !== entry.source) continue;
+      // Settled once, so a song does not go back and forth while the queue advances.
       const queue = [...this.state.queue];
-      const at = queue.findIndex((t) => t.queueId === entry.queueId);
-      if (at < 0 || queue[at].source !== "spotify") continue;
-      queue[at] = bridged(queue[at], twin);
+      queue[at] = { ...(next ?? entry), ...(viaYouTube ? {} : { platformSet: true }) };
       this.update({ queue });
-      changed = true;
+      changed ||= !!next && next !== entry;
     }
     if (changed) this.syncQueue();
   }
@@ -559,7 +582,7 @@ export class AudioOrchestrator {
             : {}),
         });
         this.syncQueue(true);
-        if (spotifyViaYouTube()) void this.bridgeUpcoming();
+        void this.bridgeUpcoming();
       }
     } catch (error) {
       const code = (error as { code?: string }).code;
@@ -709,7 +732,8 @@ export class AudioOrchestrator {
         () => {},
       );
     this.update({
-      queue: this.state.queue.slice(index),
+      // Tapped by the listener: from here on it is their choice, and what comes next follows it.
+      queue: this.state.queue.slice(index).map((t, i) => i || !(t.smart || t.continuation) ? t : { ...t, smart: undefined, continuation: undefined }),
       index: 0,
       position: 0,
       error: "",
@@ -717,16 +741,40 @@ export class AudioOrchestrator {
     });
     await this.playCurrent();
   }
+  /** MURMUR's own songs skipped one after another: what it was adding is not what the owner wants now. */
+  private skipRun = 0;
+  private finished(track: QueueItem, seconds: number, skipped: boolean) {
+    const recorded = recordListening(track, seconds, skipped).catch(() => {});
+    notePlatform(track.source === "spotify" ? "spotify" : "youtube", seconds);
+    const own = (track.smart || track.continuation) && !track.userQueued && !track.jamGuest;
+    if (!own || seconds >= 30) { this.skipRun = 0; return; }
+    if (!skipped || ++this.skipRun < 2) return;
+    this.skipRun = 0;
+    // Other songs from here on, once these skips are in the history the curator reads.
+    void recorded.then(() => setTimeout(() => {
+      if (this.state.queue.slice(this.state.index + 1).some((t) => t.continuation && !t.userQueued && !t.moodAsked))
+        void this.freshSelection();
+    }, 1500));
+  }
   async next(skipped = true) {
     const previous = this.current;
     const position = this.state.position;
-    if (previous)
-      void recordListening(previous, position, skipped).catch(() => {});
+    if (previous) this.finished(previous, position, skipped);
     // End of the queue: wait for the continuation instead of stopping.
     if (!this.nextTrack) await this.ensureContinuation();
     if (!this.nextTrack) return this.pause();
     this.update({ index: this.state.index + 1, position: 0, error: "", errorCode: "" });
     await this.playCurrent();
+  }
+  /**
+   * A swipe towards «anterior»: the song before this one, or nothing. Unlike the button it never restarts
+   * the song playing. Returns false when there is none.
+   */
+  previousSong(): boolean {
+    if (this.state.index <= 0) return false;
+    this.update({ index: this.state.index - 1, position: 0, error: "", errorCode: "" });
+    void this.playCurrent().catch(() => {});
+    return true;
   }
   async previous() {
     if (this.state.position > 3 && !this.state.loading) return this.seek(0);

@@ -1,4 +1,6 @@
 import type { Chapter } from './types';
+/** What MURMUR writes when an upload does not say who plays. */
+export const unknownArtist = /^artista (?:por identificar|no identificad[oa])$/i;
 const noise = /\b(?:official(?:\s+(?:music\s+)?(?:video|audio))?|music video|lyrics?|hq|hd|4k|1080p|720p|sub\s*(?:espa[nñ]ol|english)|audio oficial|video oficial)\b/gi;
 /** Title without upload noise such as "Official Video", "HD" or empty brackets. */
 export const stripTitleNoise = (raw: string) => raw.replace(noise, '').replace(/[\[(]\s*[\])]/g, '').replace(/\s+/g, ' ').trim();

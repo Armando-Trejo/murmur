@@ -70,6 +70,75 @@ class YouTubeLibraryReader(private val cookie: String,private val config:JSONObj
         if(data.has("error") || (!accountMenu && !data.has("contents")&&!data.has("continuationContents")&&!data.has("onResponseReceivedActions")))throw ProviderFailures.response(403,"youtube",operation)
         return data
     }
+    /** A signed call outside `browse`: it answers without page contents (a like, a player response). */
+    private fun action(endpoint: String, extra: JSONObject): JSONObject {
+        check(signedIn) { "Conecta tu cuenta de YouTube Music." }
+        val pairs = cookie.split(';').map { it.trim() }
+        val sapisid = (pairs.firstOrNull { it.startsWith("SAPISID=") } ?: pairs.firstOrNull { it.startsWith("__Secure-3PAPISID=") })?.substringAfter('=')
+        val now = System.currentTimeMillis() / 1000
+        val hash = MessageDigest.getInstance("SHA-1").digest("$now $sapisid https://music.youtube.com".toByteArray()).joinToString("") { "%02x".format(it) }
+        val version = clientVersion()
+        val client = JSONObject().put("clientName", "WEB_REMIX").put("clientVersion", version).put("hl", "es")
+        val context = JSONObject().put("client", client)
+        config.optString("visitorData").takeIf { it.isNotBlank() }?.let { client.put("visitorData", it) }
+        config.optString("pageId").takeIf { it.isNotBlank() }?.let { context.put("user", JSONObject().put("onBehalfOfUser", it)) }
+        val body = JSONObject().put("context", context)
+        extra.keys().forEach { body.put(it, extra.get(it)) }
+        val builder = signed(Request.Builder().url("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false"), version)
+            .header("Authorization", "SAPISIDHASH ${now}_$hash")
+        return NativeNetwork.client.newCall(builder.post(body.toString().toRequestBody("application/json".toMediaType())).build()).execute().use { response ->
+            if (!response.isSuccessful) throw ProviderFailures.response(response.code, "youtube", "public_music")
+            JSONObject(response.body?.string() ?: "{}")
+        }
+    }
+    private fun signed(builder: Request.Builder, version: String) = builder.header("Cookie", cookie)
+        .header("User-Agent", NativeNetwork.USER_AGENT).header("Origin", "https://music.youtube.com").header("X-Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/").header("X-Youtube-Client-Name", "67").header("X-Youtube-Client-Version", version)
+        .header("X-Goog-AuthUser", config.optString("sessionIndex", "0")).apply {
+            config.optString("visitorData").takeIf { it.isNotBlank() }?.let { header("X-Goog-Visitor-Id", it) }
+            config.optString("pageId").takeIf { it.isNotBlank() }?.let { header("X-Goog-PageId", it) }
+        }
+
+    /**
+     * Writes a song in your YouTube Music history, exactly like its web player does when it starts
+     * playing: that is what teaches YouTube's algorithm what you hear in MURMUR.
+     */
+    fun registerPlay(videoId: String): Boolean {
+        require(videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) { "Video inválido" }
+        val days = (System.currentTimeMillis() / 86_400_000L).toInt() - 1
+        val player = action("player", JSONObject().put("videoId", videoId).put("playbackContext",
+            JSONObject().put("contentPlaybackContext", JSONObject().put("signatureTimestamp", days))))
+        val tracking = player.optJSONObject("playbackTracking") ?: return false
+        val alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+        val nonce = (1..16).map { alphabet.random() }.joinToString("")
+        fun ping(name: String, extra: Map<String, String> = emptyMap()): Boolean {
+            val base = tracking.optJSONObject(name)?.optString("baseUrl").orEmpty()
+            val url = runCatching { base.toHttpUrl() }.getOrNull() ?: return false
+            if (!url.isHttps || !(url.host == "youtube.com" || url.host.endsWith(".youtube.com"))) return false
+            val target = url.newBuilder().setQueryParameter("ver", "2").setQueryParameter("c", "WEB_REMIX").setQueryParameter("cpn", nonce)
+                .apply { extra.forEach { (key, value) -> setQueryParameter(key, value) } }.build()
+            return NativeNetwork.client.newCall(signed(Request.Builder().url(target), clientVersion()).build()).execute().use { it.isSuccessful }
+        }
+        val saved = ping("videostatsPlaybackUrl")
+        if (saved) runCatching { ping("videostatsWatchtimeUrl", mapOf("st" to "0", "et" to "30", "cmt" to "30", "state" to "playing")) }
+        return saved
+    }
+
+    /** «Me gusta» in YouTube Music (or taking it back). */
+    fun like(videoId: String, liked: Boolean) {
+        require(videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) { "Video inválido" }
+        action(if (liked) "like/like" else "like/removelike", JSONObject().put("target", JSONObject().put("videoId", videoId)))
+    }
+
+    /** What you played lately in YouTube Music (any device), by period. */
+    fun history(): JSONArray = YouTubePlaylistParser.homeShelves(request("FEmusic_history"))
+
+    /** Sections of one of YouTube Music's own pages: new releases, or explore. */
+    fun shelves(page: String): JSONArray {
+        require(page in setOf("FEmusic_new_releases", "FEmusic_explore", "FEmusic_listening_review")) { "Página inválida" }
+        return YouTubePlaylistParser.homeShelves(request(page))
+    }
+
     /** The mood chips at the top of your Inicio ("Relajarse", "Fiesta", "Triste"…), each a filter of it. */
     fun homeChips(): JSONArray = YouTubePlaylistParser.homeChips(request(home = true))
 

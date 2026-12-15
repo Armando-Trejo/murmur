@@ -61,6 +61,18 @@ export function swipeCommit(
   return along >= FLICK_SPEED && Math.abs(distance) >= 20 ? direction : 0;
 }
 
+/**
+ * Release of the big cover: the song changes only on a clearly horizontal drag. Pulling the player down
+ * in diagonal (a thumb does it all the time) used to count as «anterior» and restarted the song.
+ * `velocity` in px/s, as framer-motion reports it. Returns the direction (−1 next, 1 previous) or 0.
+ */
+export function coverSwipe(dx: number, dy: number, velocity: number): number {
+  if (Math.abs(dx) < Math.abs(dy) * 1.6) return 0;
+  const distance = dx + velocity * 0.18;
+  if (Math.abs(distance) < 90 || Math.abs(dx) < 24 || Math.sign(distance) !== Math.sign(dx)) return 0;
+  return Math.sign(dx);
+}
+
 /** Content under the finger: 1:1-ish up to the commit point, then a heavier rubber band. */
 export function followSwipe(distance: number, commitAt = 80): number {
   const reach = Math.abs(distance);

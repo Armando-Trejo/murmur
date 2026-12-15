@@ -32,6 +32,8 @@ data class WebSdkState(
         val busy: Boolean = false,
         val uri: String = "",
         val ended: Boolean = false,
+        /** Another device (the Spotify app, a speaker) took the playback: a plain resume does nothing here. */
+        val inactive: Boolean = false,
     )
 
 class WebSdkEngine(private val context: android.content.Context, private val tokenProvider:(Boolean)->String) {
@@ -59,6 +61,8 @@ class WebSdkEngine(private val context: android.content.Context, private val tok
         val page = context.assets.open("websdk/player.html").bufferedReader().use { it.readText() }
             .replace("__CONNECT__", (!probeOnly).toString())
         webView = WebView(context).apply {
+            // The music comes from this page: never an idle one, even with the screen locked.
+            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
@@ -141,12 +145,12 @@ class WebSdkEngine(private val context: android.content.Context, private val tok
             "not_ready" -> fail("device_offline")
             // The SDK repeats playback_error many times a second once DRM fails; handle it once.
             "error" -> if (!(state.value.stage == "error" && state.value.error == event.optString("code"))) fail(event.optString("code"))
-            "inactive" -> update(state.value.copy(paused = true))
+            "inactive" -> update(state.value.copy(paused = true, inactive = true))
             "state" -> {
                 update(state.value.copy(paused = event.optBoolean("paused", true),
                     position = event.optLong("position"), duration = event.optLong("duration"),
                     title = event.optString("title"), artist = event.optString("artist"),
-                    uri = event.optString("uri"), ended = event.optBoolean("ended")))
+                    uri = event.optString("uri"), ended = event.optBoolean("ended"), inactive = false))
             }
         }
     }
@@ -212,7 +216,8 @@ class WebSdkEngine(private val context: android.content.Context, private val tok
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (generation == revision && requestVersion == playVersion) {
-                    val code = e.message?.takeIf { it.matches(Regex("http_[0-9]{3}")) } ?: "playback_error"
+                    val code = e.message?.takeIf { it.matches(Regex("http_[0-9]{3}")) }
+                        ?: if (e is java.io.IOException) "network_error" else "playback_error"
                     update(state.value.copy(busy = false, error = code))
                 }
             }
@@ -222,6 +227,8 @@ class WebSdkEngine(private val context: android.content.Context, private val tok
         stopWebView()
         update(WebSdkState())
     }
+    /** A new player with a new device id: what brings Spotify back after it dropped this one. */
+    fun restart() { stopPlayback(); connect() }
     fun cancelPendingPlay(){playVersion++;playJob?.cancel();playJob=null}
     private fun stopWebView() {
         registeredDeviceId = null

@@ -60,6 +60,9 @@ interface AudioBridge {
   /** Opciones › lock the seek bar of the music screen (pockets). */
   setVisualSeekLock(o: { locked: boolean }): Promise<void>;
   getVisualSeekLock(): Promise<{ locked: boolean }>;
+  /** «Protección de bolsillo»: on by default. */
+  setPocketGuard(o: { enabled: boolean }): Promise<void>;
+  getPocketGuard(): Promise<{ enabled: boolean }>;
   pause(): Promise<void>;
   resume(): Promise<void>;
   seekTo(o: { positionMs: number }): Promise<void>;
@@ -171,6 +174,14 @@ interface AuthBridge {
   youtubeHome(o?: { params?: string }): Promise<{ shelves: FeedShelf[] }>;
   /** The mood chips above Inicio. */
   youtubeHomeChips(): Promise<{ chips: { title: string; params: string }[] }>;
+  /** What the owner played lately in YouTube Music, on any device. */
+  youtubeHistory(): Promise<{ shelves: FeedShelf[] }>;
+  youtubeShelves(o: { page: "FEmusic_new_releases" | "FEmusic_explore" }): Promise<{ shelves: FeedShelf[] }>;
+  youtubeLike(o: { videoId: string; liked: boolean }): Promise<{ done: boolean }>;
+  /** Whether songs that play from YouTube are written in the YouTube Music history. */
+  setYouTubeHistorySync(o: { enabled: boolean }): Promise<{ last: string; lastOk: boolean }>;
+  /** Up to 20 artists close to one. */
+  relatedArtists(o: { artist: string }): Promise<{ related: string[] }>;
   youtubeLibrary(): Promise<{ playlists: any[] }>;
   youtubePlaylist(o: { id: string }): Promise<{ tracks: QueueItem[] }>;
   oauthLogin(o: { clientId: string }): Promise<void>;
@@ -216,7 +227,7 @@ export const Auth = registerPlugin<AuthBridge>("AuthBridge");
 export type PresenterHost = "duo" | "mujer" | "hombre";
 export const Voice = registerPlugin<VoiceBridge>("LocalIntent");
 
-/** JAM: a web page on the local network where people nearby add songs to the queue (JamPlugin.kt). */
+/** JAM: a web page where guests add songs to the queue, over the internet or the local network (JamPlugin.kt). */
 export interface JamRequest {
   id: string;
   name: string;
@@ -226,13 +237,26 @@ export interface JamRequest {
   /** The guest's own id and name, as their browser sends them. */
   guest: string;
   ip: string;
+  /** When the phone received it. */
+  at: number;
+}
+export interface JamAddress {
+  running: boolean;
+  /** The relay answers: guests on any network can join. */
+  online: boolean;
+  /** The public page, for any network. */
+  url?: string;
+  /** The phone's own page, for its Wi-Fi or hotspot. */
+  localUrl?: string;
 }
 interface JamBridge {
-  start(): Promise<{ url: string; ip: string; port: number; token: string }>;
+  start(): Promise<JamAddress>;
   stop(): Promise<void>;
-  address(): Promise<{ ip?: string; running: boolean; url?: string }>;
-  publish(o: { state: string }): Promise<void>;
+  address(): Promise<JamAddress>;
+  /** `relay` false: only the clock moved, nothing worth sending over the internet. */
+  publish(o: { state: string; relay: boolean }): Promise<void>;
   respond(o: { id: string; status: number; body: string }): Promise<void>;
   addListener(event: "jamRequest", listener: (request: JamRequest) => void): Promise<PluginListenerHandle>;
+  addListener(event: "jamOnline", listener: (e: { online: boolean }) => void): Promise<PluginListenerHandle>;
 }
 export const Jam = registerPlugin<JamBridge>("Jam");

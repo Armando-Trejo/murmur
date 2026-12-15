@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dismissCommit, followSwipe, settleReorder, swipeCommit, trackVelocity } from "./gestures";
+import { coverSwipe, dismissCommit, followSwipe, settleReorder, swipeCommit, trackVelocity } from "./gestures";
 
 describe("trackVelocity", () => {
   it("measures px/ms over the last 100 ms", () => {
@@ -75,5 +75,22 @@ describe("settleReorder", () => {
   it("places songs added meanwhile where they live", () => {
     expect(settleReorder(["b", "a"], ["a", "b", "x"])).toEqual(["b", "a", "x"]);
     expect(settleReorder(["b", "a"], ["n", "a", "b"])).toEqual(["n", "b", "a"]);
+  });
+});
+
+describe("coverSwipe", () => {
+  it("changes the song on a clearly horizontal drag", () => {
+    expect(coverSwipe(-140, 12, -300)).toBe(-1);
+    expect(coverSwipe(130, -20, 200)).toBe(1);
+    expect(coverSwipe(-40, 4, -600)).toBe(-1);
+  });
+  it("ignores the diagonal pull that closes the player", () => {
+    // 300 px across and 900 px down: measured on the phone, it restarted the song.
+    expect(coverSwipe(100, 300, 550)).toBe(0);
+    expect(coverSwipe(120, 90, 900)).toBe(0);
+  });
+  it("ignores a short nudge and a throw back", () => {
+    expect(coverSwipe(30, 2, 50)).toBe(0);
+    expect(coverSwipe(60, 2, -1200)).toBe(0);
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Copy, Link2, Radio, RefreshCw, Share2, Users, Wifi, X } from "lucide-react";
 import qrcode from "qrcode-generator";
@@ -85,7 +85,7 @@ export function ShareOptions({ track, onDone, notify }: { track: QueueItem; onDo
 /* ------------------------------------- JAM -------------------------------------- */
 
 /** The JAM's QR in MURMUR's colors: dark rounded modules on a light card, the mark in the middle. */
-export function BrandedQr({ url, size = 236 }: { url: string; size?: number }) {
+export function BrandedQr({ url, size = 256 }: { url: string; size?: number }) {
   const { cells, n } = useMemo(() => {
     const qr = qrcode(0, "H");
     qr.addData(url);
@@ -113,7 +113,7 @@ export function BrandedQr({ url, size = 236 }: { url: string; size?: number }) {
       <rect x={x + 2} y={y + 2} width={3} height={3} rx={1} fill="url(#jam-eye)" />
     </g>
   );
-  const pad = 2;
+  const pad = 4; // The quiet zone the QR standard asks for: phones find the code sooner.
   return (
     <svg className="jam-qr" viewBox={`${-pad} ${-pad} ${n + pad * 2} ${n + pad * 2}`} width={size} height={size} role="img" aria-label="Código QR para entrar a la JAM">
       <defs>
@@ -141,8 +141,8 @@ const useJam = () => useSyncExternalStore(onJamChange, jamSession);
  * and an HTML version with a real hyperlink for the apps that read it.
  */
 export function jamInvite(url: string) {
-  const text = `🎧 Te invito a mi JAM en MURMUR\nBusca y pon tus canciones desde el navegador, sin instalar nada.\n\n${url}`;
-  const html = `<p><b>🎧 Te invito a mi JAM en MURMUR</b></p><p>Busca y pon tus canciones desde el navegador, sin instalar nada.</p>` +
+  const text = `🎧 Te invito a mi JAM en MURMUR\nBusca y pon tus canciones, mira la letra y guarda lo que te guste. Sin instalar nada.\n\n${url}`;
+  const html = `<p><b>🎧 Te invito a mi JAM en MURMUR</b></p><p>Busca y pon tus canciones, mira la letra y guarda lo que te guste. Sin instalar nada.</p>` +
     `<p><a href="${url}">Entrar a la JAM</a></p>`;
   return { title: "Te invito a mi JAM en MURMUR", text, html };
 }
@@ -153,6 +153,7 @@ export function JamPanel({ notify, onClose }: { notify: Notify; onClose: () => v
   const reduced = useReducedMotion();
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
+  const started = useRef(false);
   const begin = async () => {
     setStarting(true);
     setError("");
@@ -164,17 +165,28 @@ export function JamPanel({ notify, onClose }: { notify: Notify; onClose: () => v
     } finally { setStarting(false); }
   };
   useEffect(() => {
-    if (!session) { void begin(); return; }
+    // Opening the panel starts a JAM; a JAM that ends (here or from the notification) closes it.
+    if (!session) { if (started.current) onClose(); else void begin(); return; }
+    started.current = true;
     void refreshJamAddress();
     const timer = setInterval(() => void refreshJamAddress(), 8000);
     return () => clearInterval(timer);
   }, [!!session]);
   const guests = session?.guests ?? [];
+  // Without internet the relay never answers: after a moment the QR of the phone's own network appears.
+  const [local, setLocal] = useState(false);
+  useEffect(() => {
+    if (!session || session.online) return;
+    const timer = setTimeout(() => setLocal(true), 12_000);
+    return () => clearTimeout(timer);
+  }, [session?.online, !!session]);
+  const nearby = local && !!session?.localUrl;
+  const link = (nearby ? session?.localUrl : session?.url) ?? "";
   return (
     <div className="jam-panel">
       <div className="jam-head">
         <span className="jam-badge"><Radio size={14} /> JAM</span>
-        {session && <span className="jam-live"><i /> En vivo</span>}
+        {session && <span className={"jam-live" + (session.online || nearby ? "" : " waiting")}><i /> {session.online ? "En vivo" : nearby ? "En tu red" : "Conectando…"}</span>}
       </div>
       <h2>Que tus amigos pongan música</h2>
       {error ? (
@@ -193,18 +205,15 @@ export function JamPanel({ notify, onClose }: { notify: Notify; onClose: () => v
             animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: reduced ? 0.1 : 0.4, ease: settle }}
           >
-            <BrandedQr url={session.url} />
+            <BrandedQr url={link} />
             <p className="jam-qr-caption">Escanea con la cámara</p>
           </motion.div>
-          <p className="jam-help">
-            Se abre en su navegador, sin instalar nada: buscan, añaden y ordenan canciones. Deben estar en tu mismo Wi-Fi o en el hotspot de este teléfono. Lo que añadan no cambia tus recomendaciones, salvo que tú le des ♥.
-          </p>
           <div className="jam-actions">
             <button
               className="button secondary"
               onClick={() => void (isNative
-                ? Voice.shareText(jamInvite(session.url))
-                : navigator.clipboard.writeText(session.url)).catch(() => {})}
+                ? Voice.shareText(jamInvite(link))
+                : navigator.clipboard.writeText(link)).catch(() => {})}
             >
               <Link2 size={18} /> Enviar enlace
             </button>
@@ -212,7 +221,7 @@ export function JamPanel({ notify, onClose }: { notify: Notify; onClose: () => v
               className="button danger"
               onClick={() => {
                 haptic("confirm");
-                void stopJam().then(() => { notify("JAM terminada"); onClose(); });
+                void stopJam().then(() => notify("JAM terminada"));
               }}
             >
               <X size={18} /> Terminar JAM
@@ -220,7 +229,6 @@ export function JamPanel({ notify, onClose }: { notify: Notify; onClose: () => v
           </div>
           <section className="jam-guests" aria-label="Personas en la JAM">
             <h3><Users size={16} /> {guests.length ? guests.length === 1 ? "1 persona" : guests.length + " personas" : "Esperando a tus invitados"}</h3>
-            {guests.length > 0 && <p className="jam-guests-note">Toca a alguien para hacerlo DJ: podrá pausar, saltar y poner canciones primero. Los demás solo añaden y ordenan.</p>}
             {guests.map((g) => (
               <button
                 type="button"
@@ -236,7 +244,19 @@ export function JamPanel({ notify, onClose }: { notify: Notify; onClose: () => v
                 {g.added > 0 && <small>{g.added} {g.added === 1 ? "canción" : "canciones"}</small>}
               </button>
             ))}
+            {guests.length > 0 && <p className="jam-guests-note">Toca a alguien para hacerlo DJ: podrá pausar, saltar y poner canciones primero. Los demás buscan, pegan enlaces, añaden y ordenan.</p>}
           </section>
+          <p className="jam-help">
+            {nearby
+              ? "Este código funciona en tu mismo Wi-Fi o en el hotspot de este teléfono, aunque no haya internet."
+              : "Entran desde cualquier red, con Wi-Fi o datos, sin instalar nada. Puedes bloquear el teléfono: la JAM sigue."}
+            {" "}Lo que añadan no cambia tus recomendaciones, salvo que tú le des ♥.
+          </p>
+          {session.localUrl && (
+            <button type="button" className="jam-net" onClick={() => { haptic("tick"); setLocal(!nearby); }}>
+              <Wifi size={15} /> {nearby ? "Usar el código para cualquier red" : "¿Sin internet? Usar el código de tu red"}
+            </button>
+          )}
         </>
       )}
     </div>

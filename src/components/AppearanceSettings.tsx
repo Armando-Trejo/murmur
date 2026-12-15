@@ -6,7 +6,7 @@ import {
   DEFAULT_ACCENT,
   accentInk,
 } from "../core/appearance";
-import { Palette, Sparkles, Check, Lock, Hand, Volume2 } from "lucide-react";
+import { ShieldCheck, Palette, Sparkles, Check, Lock, Hand, Volume2 } from "lucide-react";
 import { Audio, isNative } from "../native";
 
 /** On by default (native side); the switch only reflects and changes the stored native preference. */
@@ -60,6 +60,21 @@ function useSeekLock() {
   };
   return { locked, change };
 }
+/** On by default: with the phone locked and in a pocket, touches never move the song. */
+function usePocketGuard() {
+  const [enabled, setEnabled] = useState(true);
+  useEffect(() => {
+    if (!isNative) return;
+    let live = true;
+    void Audio.getPocketGuard().then((state) => live && setEnabled(state.enabled)).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  const change = async (value: boolean) => {
+    setEnabled(value);
+    if (isNative) await Audio.setPocketGuard({ enabled: value });
+  };
+  return { enabled, change };
+}
 export function useAppearance() {
   const [accent, setAccent] = useState(() =>
     validAccent(localStorage.getItem("murmur.accent")),
@@ -108,6 +123,7 @@ export function AppearanceSettings({
   const lock = useLockVisualizer();
   const seekLock = useSeekLock();
   const evenVolume = useEvenVolume();
+  const pocket = usePocketGuard();
   useEffect(() => setDraft(appearance.accent), [appearance.accent]);
   const save = async (color: string) => {
     try {
@@ -223,10 +239,26 @@ export function AppearanceSettings({
         />
       </label>
       <label className="glow-option">
+        <ShieldCheck size={20} />
+        <span>
+          Protección de bolsillo
+          <small>Con el teléfono bloqueado, los botones se abren deslizando y no responden mientras algo tapa la pantalla. Los audífonos funcionan igual</small>
+        </span>
+        <input
+          type="checkbox"
+          checked={pocket.enabled}
+          onChange={(event) =>
+            void pocket
+              .change(event.target.checked)
+              .catch(() => notify("No se pudo guardar la protección de bolsillo.", "error"))
+          }
+        />
+      </label>
+      <label className="glow-option">
         <Hand size={20} />
         <span>
           Bloquear la barra en la pantalla musical
-          <small>En el bolsillo, un toque no adelanta ni regresa la canción. Anterior, pausa y siguiente siguen funcionando</small>
+          <small>La barra solo muestra el avance, aunque los botones estén abiertos</small>
         </span>
         <input
           type="checkbox"

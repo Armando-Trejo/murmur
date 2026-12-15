@@ -19,6 +19,10 @@ class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(YouTubeAudioPlugin::class.java); registerPlugin(AuthBridgePlugin::class.java); registerPlugin(LocalIntentPlugin::class.java); registerPlugin(JamPlugin::class.java)
         super.onCreate(savedInstanceState)
+        // MURMUR decides the queue, the recommendations and the JAM in this WebView: with the screen
+        // locked Android must not treat it as an idle page (it would freeze the guests' requests).
+        bridge?.webView?.setRendererPriorityPolicy(android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        bridge?.webView?.let(WebAwake::attach)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.BLACK; window.navigationBarColor = Color.BLACK
         WindowInsetsControllerCompat(window, window.decorView).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
@@ -64,7 +68,7 @@ class MainActivity : BridgeActivity() {
         } catch (_: Exception) { }
     }
     override fun onStart() {
-        super.onStart(); visible = true; HybridMediaService.uiVisible = true; WakeWordService.appVisible = true
+        super.onStart(); visible = true; WebAwake.onShown(); HybridMediaService.uiVisible = true; WakeWordService.appVisible = true
         // "Ok MURMUR" was on but Android stopped it (reboot, memory): resume it while MURMUR is in front.
         if (WakeWordService.enabled(this) && !WakeWordService.running) {
             val started = runCatching { WakeWordService.start(this) }.getOrDefault(false)
@@ -72,7 +76,7 @@ class MainActivity : BridgeActivity() {
                 "«Ok MURMUR» está activado pero falta el permiso del micrófono. Vuelve a activarlo en Opciones (⋯)."))
         }
     }
-    override fun onStop() { visible = false; HybridMediaService.uiVisible = false; WakeWordService.appVisible = false; super.onStop() }
+    override fun onStop() { visible = false; WebAwake.onHidden(); HybridMediaService.uiVisible = false; WakeWordService.appVisible = false; super.onStop() }
     override fun onResume() {
         super.onResume()
         if(intent?.getBooleanExtra("open_player",false)==true){intent.removeExtra("open_player");NativeEvents.emit("onOpenPlayer")}

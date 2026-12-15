@@ -5,7 +5,8 @@ import { Audio, Auth, isNative, type ConnectionStatus, type FeedItem, type FeedS
 import { unwrapSpotifyTrack } from "../core/SpotifyLibrary";
 import { settle } from "../core/motion";
 import type { QueueItem } from "../core/types";
-import { feedMoods, moodShelves, nextFeedRound, pickWindow, rotateShelves, withoutGeneric } from "../core/feedRotation";
+import { getTaste } from "../core/taste";
+import { byTaste, feedMoods, moodShelves, nextFeedRound, pickWindow, rotateShelves, withoutGeneric } from "../core/feedRotation";
 
 type Provider = "youtube" | "spotify";
 type Feed = { shelves: FeedShelf[]; loading: boolean; error?: string };
@@ -18,18 +19,29 @@ let moodChips: { title: string; params: string }[] | undefined;
 
 async function loadFeed(provider: Provider, round: number): Promise<FeedShelf[]> {
   if (provider === "youtube") {
-    const base = withoutGeneric((await Auth.youtubeHome()).shelves ?? []);
+    const [home, taste, releases] = await Promise.all([
+      Auth.youtubeHome(), getTaste(),
+      Auth.youtubeShelves({ page: "FEmusic_new_releases" }).catch(() => ({ shelves: [] as FeedShelf[] })),
+    ]);
+    const base = byTaste(withoutGeneric(home.shelves ?? []), taste);
+    // New music for everyone, reduced to your artists and the ones near them. Without any, no section.
+    // Nor what another section of this same screen already shows.
+    const seen = new Set(base.flatMap((shelf) => shelf.items.map((item) => item.id)));
+    const mine = byTaste(releases.shelves ?? [], taste, true, 1).flatMap((shelf) => shelf.items)
+      .filter((item) => !seen.has(item.id) && !!seen.add(item.id));
+    const news: FeedShelf[] = mine.length >= 2 ? [{ title: "Novedades cerca de tus artistas", items: mine.slice(0, 20) }] : [];
     // A different mood each reload brings sections the plain feed does not have.
     try {
       moodChips ??= feedMoods((await Auth.youtubeHomeChips()).chips ?? []);
       const mood = moodChips.length ? moodChips[round % moodChips.length] : undefined;
       if (mood) {
-        const extra = moodShelves(mood.title, withoutGeneric((await Auth.youtubeHome({ params: mood.params })).shelves ?? []), base);
+        const extra = moodShelves(mood.title, byTaste(withoutGeneric((await Auth.youtubeHome({ params: mood.params })).shelves ?? []), taste, true), base);
         const rotated = rotateShelves(base, round);
-        return [...rotated.slice(0, 1), ...extra, ...rotated.slice(1)];
+        return [...rotated.slice(0, 1), ...news, ...extra, ...rotated.slice(1)];
       }
     } catch { /* the plain feed is still good */ }
-    return rotateShelves(base, round);
+    const rotated = rotateShelves(base, round);
+    return [...rotated.slice(0, 1), ...news, ...rotated.slice(1)];
   }
   // Your Spotify favourites from the last weeks and months: another 20 each reload.
   const [short, medium] = await Promise.all([

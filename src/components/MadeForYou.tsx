@@ -9,8 +9,16 @@ import { haptic } from "../core/haptics";
 import type { Playlist } from "../core/types";
 import { Cover } from "./Cover";
 
-/** Order on Home: the two discoveries first, then the blends. */
-const rank = (p: Playlist) => (p.id === DAILY_ID ? 0 : p.id === WEEKLY_ID ? 1 : 2);
+/**
+ * Order on Home: the two discoveries first; after them the rest in another order every day, so the row
+ * does not look the same each morning.
+ */
+const day = () => Math.floor(Date.now() / 86_400_000);
+const turn = (id: string) => [...id + day()].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 9973, 7);
+const rank = (p: Playlist) => (p.id === DAILY_ID ? -2 : p.id === WEEKLY_ID ? -1 : turn(p.id));
+const BADGES: Record<string, string> = {
+  [DAILY_ID]: "HOY", [WEEKLY_ID]: "SEMANA", "auto:releases": "NUEVO", "auto:live": "EN VIVO", "auto:new-artists": "NUEVO",
+};
 
 /**
  * "Hecho para ti" on Home. Every card OPENS its playlist (songs, play, shuffle, search inside);
@@ -92,11 +100,11 @@ export function MadeForYou({
                 >
                   <span className={"blend-art covers-" + Math.max(1, Math.min(art.length, 4))}>
                     {art.length ? art.map((url) => <Cover key={url} track={{ artworkUrl: url }} />) : <Cover track={{}} />}
-                    {discovery && <span className="blend-badge">{playlist.id === DAILY_ID ? "HOY" : "SEMANA"}</span>}
+                    {BADGES[playlist.id] && <span className="blend-badge">{BADGES[playlist.id]}</span>}
                     <span className="blend-play" aria-hidden="true"><ChevronRight size={20} /></span>
                   </span>
                   <strong>{playlist.title}</strong>
-                  <small>{playlist.trackIds.length} canciones · {playlist.subtitle?.split("·").pop()?.trim() ?? "Spotify + YouTube"}</small>
+                  <small>{discovery ? `${playlist.trackIds.length} canciones · ${playlist.subtitle?.split("·").pop()?.trim()}` : playlist.subtitle ?? "Spotify + YouTube"}</small>
                 </motion.button>
               );
             })}

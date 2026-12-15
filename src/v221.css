@@ -25,13 +25,13 @@
 .jam-qr { display: block; border-radius: 16px; }
 .jam-qr-caption { margin: 0; font-family: monospace; font-size: 10px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: var(--brand-readable); }
 .jam-help { color: var(--secondary); font-size: 0.8rem; line-height: 1.55; margin: 18px 2px 16px; text-align: center; }
-.jam-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.jam-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 16px; }
 .jam-actions .button { width: 100%; padding: 12px 14px; }
 .jam-actions .button.secondary { background: #2a2a2a; border: 1px solid #3a3a3a; }
 .button.danger { background: rgba(248, 113, 113, 0.12); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.28); }
 .jam-guests { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 8px; }
 .jam-guests h3 { width: 100%; display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 0.85rem; font-weight: 650; color: #e4e4e7; }
-.jam-guest { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px 5px 5px; border-radius: 30px; background: #161616; border: 1px solid #262626; font-size: 0.8rem; }
+.jam-guest { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 5px 14px 5px 8px; border-radius: 30px; background: #161616; border: 1px solid #262626; font-size: 0.8rem; }
 .jam-guest b { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: linear-gradient(135deg, #b69aff, #ff8fd3); color: #000; font-size: 0.75rem; }
 .jam-guest small { color: var(--secondary); font-size: 0.7rem; }
 .jam-error { display: grid; justify-items: center; gap: 10px; text-align: center; padding: 22px 10px; color: var(--secondary); font-size: 0.85rem; line-height: 1.5; }
@@ -56,3 +56,6 @@
 .player-dismiss-grip.compact { min-height: 44px; padding: 8px 4px 6px; line-height: 1.2; font-size: 0.66rem; letter-spacing: 0.14em; text-transform: uppercase; }
 .player-dismiss-grip.compact::before { margin-bottom: 8px; }
 .player-dismiss-grip.compact b { font-weight: 650; color: rgba(255, 255, 255, 0.78); }
+.jam-live.waiting i { background: #fbbf24; }
+.jam-net { display: inline-flex; align-items: center; justify-content: center; gap: 7px; width: 100%; min-height: 44px; margin: -8px 0 0; color: var(--brand-readable); font-size: 0.8rem; font-weight: 650; }
+.browse-grid strong small { display: block; margin-top: 5px; font-size: 0.74rem; font-weight: 500; line-height: 1.35; color: #a1a1aa; }

@@ -2,26 +2,35 @@ import { Audio, Auth, isNative, Jam, type JamRequest } from "../native";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { player } from "./AudioOrchestrator";
 import type { QueueItem } from "./types";
-import { parseFanUpload } from "./FanUploadParser";
+import { parseFanUpload, unknownArtist } from "./FanUploadParser";
+import { getLyrics, spotifyTrack } from "./DiscoveryEngine";
+import { songKey } from "./blendMixes";
+import { shareLinks } from "./share";
+import { readSongLink, songFromLink } from "./songLink";
 
 /**
- * JAM: people nearby scan a QR and, from their browser (no MURMUR needed), search, add and order
- * songs in this phone's queue. Their songs carry `jamGuest`, so they never teach the owner's taste
+ * JAM: guests scan a QR and, from their browser (no MURMUR needed, on any network), search, paste
+ * links, add and order songs in this phone's queue, read the lyrics and keep the song for themselves. Their songs carry `jamGuest`, so they never teach the owner's taste
  * unless the owner saves or likes them (DiscoveryEngine.recordListening, tasteGuard).
  */
 /** `dj`: the owner let this guest pause, skip and put songs first. */
 export interface JamGuest { id: string; name: string; added: number; lastSeen: number; dj?: boolean }
-export interface JamSession { url: string; startedAt: number; guests: JamGuest[] }
+export interface JamSession { url: string; localUrl?: string; online: boolean; startedAt: number; guests: JamGuest[] }
 
 const VIDEO = /^[A-Za-z0-9_-]{11}$/;
 const MAX_ADDS = 25; // per guest, every 10 minutes
 const clean = (text: unknown, max = 200) => (typeof text === "string" ? text.replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, max) : "");
 
 let session: JamSession | undefined;
-let listener: PluginListenerHandle | undefined;
+let listeners: PluginListenerHandle[] = [];
 let unsubscribe: (() => void) | undefined;
 let publishTimer: ReturnType<typeof setTimeout> | undefined;
-let lastPublished = "";
+/** What the guests last got over the internet. */
+let sent = { body: "", position: 0, at: 0 };
+let lastLocal = 0;
+/** Songs shown to guests: they add one by its key, so a guest can not slip anything else in. */
+const offered = new Map<string, QueueItem>();
+const bursts = new Map<string, number[]>();
 const adds = new Map<string, number[]>();
 const watchers = new Set<() => void>();
 
@@ -33,7 +42,9 @@ const changed = () => watchers.forEach((fn) => fn());
 function guestOf(request: JamRequest): { id: string; name: string } {
   const [id = "", name = ""] = request.guest.split("|");
   const safeId = /^[a-z0-9]{6,24}$/i.test(id) ? id : "ip" + request.ip.replace(/\D/g, "").slice(-6);
-  return { id: safeId, name: clean(decodeURIComponent(name || ""), 24) || "Invitado" };
+  let readable = name;
+  try { readable = decodeURIComponent(name); } catch { /* as it came */ }
+  return { id: safeId, name: clean(readable, 24) || "Invitado" };
 }
 
 function seen(guest: { id: string; name: string }) {
@@ -53,13 +64,14 @@ function seen(guest: { id: string; name: string }) {
 /** A queue entry as the guest page shows it (no local paths, nothing private). */
 const shown = (t: QueueItem) => ({
   queueId: t.queueId, title: t.title, artist: t.artist, duration: Math.round(t.duration || 0),
-  artworkUrl: t.artworkUrl, guest: t.jamGuest?.name, guestId: t.jamGuest?.id,
+  album: t.album || undefined, artworkUrl: /^https:/.test(t.artworkUrl ?? "") ? t.artworkUrl : undefined, source: t.source,
+  guest: t.jamGuest?.name, guestId: t.jamGuest?.id,
 });
 
 function snapshot() {
   const state = player.getSnapshot();
   const current = state.queue[state.index];
-  return JSON.stringify({
+  return {
     active: true,
     playing: state.playing,
     position: Math.round(state.position),
@@ -69,42 +81,106 @@ function snapshot() {
     guests: session?.guests.length ?? 0,
     djs: session?.guests.filter((g) => g.dj).map((g) => g.id) ?? [],
     at: Date.now(),
+  };
+}
+
+/**
+ * The phone's own page gets every change, clock included. Over the internet only what matters
+ * travels: another song, the queue, pause, a jump; guests move the clock themselves in between.
+ */
+function publish(now = false) {
+  const send = () => {
+    clearTimeout(publishTimer);
+    publishTimer = undefined;
+    if (!session) return;
+    const state = snapshot();
+    const at = Date.now();
+    const body = JSON.stringify({ ...state, at: 0, position: 0 });
+    const expected = sent.position + (state.playing ? (at - sent.at) / 1000 : 0);
+    const relay = body !== sent.body || Math.abs(state.position - expected) > 3 || at - sent.at > 20_000;
+    if (relay) sent = { body, position: state.position, at };
+    lastLocal = at;
+    void Jam.publish({ state: JSON.stringify(state), relay }).catch(() => {});
+  };
+  // Android slows the timers of a hidden app down to one a minute: never wait for one there.
+  const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+  if (now || (hidden && Date.now() - lastLocal > 300)) send();
+  else publishTimer ??= setTimeout(send, 350);
+}
+
+const tidy = (t: QueueItem): QueueItem => {
+  if (t.source !== "youtube") return t;
+  const parsed = parseFanUpload(t.title);
+  const artist = parsed.candidateArtist ?? (unknownArtist.test(t.artist) ? "YouTube" : t.artist);
+  return { ...t, title: parsed.title.replace(/\s*[([][^)\]]*[)\]]/g, "").trim() || t.title, artist };
+};
+function offer(tracks: QueueItem[]) {
+  return tracks.map((t) => {
+    offered.delete(t.id);
+    offered.set(t.id, t);
+    if (offered.size > 1500) offered.delete(offered.keys().next().value!);
+    return { key: t.id, title: t.title, artist: t.artist, album: t.album, duration: Math.round(t.duration || 0), artworkUrl: t.artworkUrl, source: t.source };
   });
 }
 
-function publish(now = false) {
-  clearTimeout(publishTimer);
-  const send = () => {
-    if (!session) return;
-    const state = snapshot();
-    if (state.replace(/"at":\d+/, "") === lastPublished) return;
-    lastPublished = state.replace(/"at":\d+/, "");
-    void Jam.publish({ state }).catch(() => {});
-  };
-  if (now) send();
-  else publishTimer = setTimeout(send, 350);
-}
-
-async function search(query: string) {
-  const q = clean(query, 120);
-  if (q.length < 2) return [];
-  // Like voice search: YouTube first (it understands vague requests, "intro 2 de naruto"), then
-  // YouTube Music's songs (clean audio and names), one entry per video.
-  const [videos, songs] = await Promise.all([
-    Audio.searchYouTube({ query: q }).then((r) => r.tracks).catch(() => [] as QueueItem[]),
-    Auth.youtubeSongs({ query: q }).then((r) => r.songs).catch(() => []),
-  ]);
-  const out: { videoId: string; title: string; artist: string; album?: string; duration: number; artworkUrl?: string }[] = [];
-  const seen = new Set<string>();
-  const push = (item: (typeof out)[number]) => { if (VIDEO.test(item.videoId) && !seen.has(item.videoId) && out.length < 20) { seen.add(item.videoId); out.push(item); } };
-  for (const v of videos.filter((t) => t.videoId && (!t.duration || t.duration <= 900)).slice(0, 4)) {
-    const parsed = parseFanUpload(v.title);
-    const artist = parsed.candidateArtist ?? (/artista por identificar/i.test(v.artist) ? "YouTube" : v.artist);
-    push({ videoId: v.videoId!, title: parsed.title.replace(/\s*[([][^)\]]*[)\]]/g, "").trim() || v.title, artist, duration: v.duration, artworkUrl: v.artworkUrl });
-  }
-  for (const s of songs) push({ videoId: s.videoId, title: s.title, artist: s.artist, album: s.album, duration: s.duration, artworkUrl: s.artworkUrl });
+/** One of each in turn, without repeating a song that is in two places. */
+export function mixResults(lists: QueueItem[][], limit = 24): QueueItem[] {
+  const out: QueueItem[] = [];
+  const keys = new Set<string>();
+  for (let i = 0; i < Math.max(0, ...lists.map((l) => l.length)); i++)
+    for (const list of lists) {
+      const t = list[i];
+      if (!t || out.length >= limit || keys.has(t.id) || keys.has(songKey(t))) continue;
+      keys.add(t.id); keys.add(songKey(t));
+      out.push(t);
+    }
   return out;
 }
+
+async function search(query: string): Promise<{ results: ReturnType<typeof offer>; link?: boolean; error?: string }> {
+  const link = readSongLink(query);
+  if (link) {
+    if (link === "list") return { results: [], error: "Ese enlace es de una lista, un álbum o un artista. Pega el enlace de una canción." };
+    if (link === "short") return { results: [], error: "Ese enlace corto no se puede leer aquí. Ábrelo y copia el que empieza con open.spotify.com." };
+    if (link === "other") return { results: [], error: "Solo se pueden usar enlaces de canciones de Spotify o YouTube." };
+    const track = await songFromLink(link).catch(() => undefined);
+    return track ? { results: offer([tidy(track)]), link: true } : { results: [], error: "No se pudo abrir ese enlace. Prueba a buscar la canción por su nombre." };
+  }
+  const q = clean(query, 120);
+  if (q.length < 2) return { results: [] };
+  // YouTube's videos understand vague requests ("intro 2 de naruto"); Spotify and YouTube Music bring
+  // the clean recordings. All three take turns.
+  const [videos, spotify, songs] = await Promise.all([
+    Audio.searchYouTube({ query: q }).then((r) => r.tracks).catch(() => [] as QueueItem[]),
+    Auth.spotifyRequest({ path: "/search?type=track&limit=10&q=" + encodeURIComponent(q) })
+      .then((r) => ((r.data?.tracks?.items ?? []) as { id?: string }[]).filter((t) => t?.id).map(spotifyTrack)).catch(() => [] as QueueItem[]),
+    Auth.youtubeSongs({ query: q }).then((r) => r.songs).catch(() => []),
+  ]);
+  return { results: offer(mixResults([
+    videos.filter((t) => VIDEO.test(t.videoId ?? "") && (!t.duration || t.duration <= 900)).slice(0, 4).map(tidy),
+    spotify,
+    songs.filter((s) => VIDEO.test(s.videoId)).map((s): QueueItem => ({
+      id: "yt:" + s.videoId, videoId: s.videoId, source: "youtube", title: s.title, artist: s.artist, album: s.album,
+      duration: s.duration, artworkUrl: s.artworkUrl, tags: [],
+    })),
+  ])) };
+}
+
+/** Lyrics and links of a song, looked up once however many guests ask. */
+const extras = new Map<string, Promise<unknown>>();
+function once<T>(key: string, make: () => Promise<T>): Promise<T> {
+  const known = extras.get(key) as Promise<T> | undefined;
+  if (known) return known;
+  const made = make();
+  extras.set(key, made);
+  made.catch(() => extras.delete(key));
+  if (extras.size > 80) extras.delete(extras.keys().next().value!);
+  return made;
+}
+const queued = (queueId: string) => {
+  const { queue, index } = player.getSnapshot();
+  return queueId ? queue.find((t) => t.queueId === queueId) : queue[index];
+};
 
 const NOT_DJ = "Solo los DJ de la JAM pueden hacer esto. Pídele al anfitrión que te haga DJ.";
 const isDj = (id: string) => !!session?.guests.find((g) => g.id === id)?.dj;
@@ -120,29 +196,37 @@ export function setGuestDj(id: string, dj: boolean) {
 async function handle(request: JamRequest): Promise<{ status: number; body: unknown }> {
   const guest = guestOf(request);
   seen(guest);
+  const recentAsks = (bursts.get(guest.id) ?? []).filter((at) => Date.now() - at < 10_000);
+  if (recentAsks.length > 40) return { status: 429, body: { error: "Vas muy rápido. Espera unos segundos." } };
+  bursts.set(guest.id, [...recentAsks, Date.now()]);
   const body = (() => { try { return request.body ? JSON.parse(request.body) : {}; } catch { return {}; } })();
   switch (request.name) {
     case "hello":
       changed();
-      return { status: 200, body: { ok: true, name: guest.name } };
+      return { status: 200, body: { ok: true, name: guest.name, now: Date.now() } };
     case "search":
-      return { status: 200, body: { results: await search(request.params.q ?? "") } };
+      return { status: 200, body: await search(request.params.q ?? "") };
+    case "lyrics": {
+      const track = queued(clean(request.params.id, 60));
+      if (!track) return { status: 400, body: { error: "Esa canción ya no está en la cola." } };
+      const found = await once("lyrics:" + track.id, () => getLyrics(track));
+      return { status: 200, body: { id: track.queueId, timed: found.timed.slice(0, 400), plain: found.plain.slice(0, 9000), instrumental: !!found.instrumental, source: found.source } };
+    }
+    case "links": {
+      const track = queued(clean(request.params.id, 60));
+      if (!track) return { status: 400, body: { error: "Esa canción ya no está en la cola." } };
+      return { status: 200, body: { id: track.queueId, links: (await once("links:" + track.id, () => shareLinks(track))).map(({ platform, url }) => ({ platform, url })) } };
+    }
     case "add": {
-      const videoId = clean(body.videoId, 11);
-      const title = clean(body.title);
-      if (!VIDEO.test(videoId) || !title) return { status: 400, body: { error: "Esa canción no se puede añadir." } };
+      const song = offered.get(clean(body.key, 80));
+      if (!song) return { status: 400, body: { error: "Busca esa canción otra vez y añádela." } };
       const now = Date.now();
       const recent = (adds.get(guest.id) ?? []).filter((at) => now - at < 10 * 60_000);
       if (recent.length >= MAX_ADDS) return { status: 429, body: { error: "Ya añadiste muchas canciones. Espera unos minutos." } };
       const state = player.getSnapshot();
-      if (state.queue.slice(state.index).some((t) => t.videoId === videoId)) return { status: 200, body: { ok: true, already: true } };
+      if (state.queue.slice(state.index).some((t) => t.id === song.id || songKey(t) === songKey(song))) return { status: 200, body: { ok: true, already: true } };
       adds.set(guest.id, [...recent, now]);
-      const track: QueueItem = {
-        id: "yt:" + videoId, videoId, source: "youtube", title, artist: clean(body.artist) || "YouTube",
-        album: clean(body.album) || undefined, duration: Number.isFinite(body.duration) ? Math.max(0, Math.min(36_000, body.duration)) : 0,
-        artworkUrl: /^https:\/\/[^\s"']+$/.test(body.artworkUrl ?? "") ? String(body.artworkUrl).slice(0, 600) : undefined,
-        tags: [], jamGuest: guest,
-      };
+      const track: QueueItem = { ...song, tags: [], jamGuest: guest };
       // A DJ can put it first: right after the song that is playing, before everything else.
       if (!state.queue.length) await player.playList([{ ...track }]);
       else if (body.next === true && isDj(guest.id)) {
@@ -182,6 +266,8 @@ async function handle(request: JamRequest): Promise<{ status: number; body: unkn
     }
     case "control": {
       if (!isDj(guest.id)) return { status: 403, body: { error: NOT_DJ } };
+      // Held back by Android while the phone slept: JamPlugin already did it natively.
+      if (Date.now() - request.at > 3500) return { status: 200, body: { ok: true } };
       const action = clean(body.action, 12);
       if (action === "toggle") await player.toggle();
       else if (action === "next") await player.next();
@@ -199,35 +285,47 @@ export async function startJam(): Promise<JamSession> {
   if (!isNative) throw new Error("El JAM funciona en la app de MURMUR para Android.");
   const started = await Jam.start();
   if (!session) {
-    session = { url: started.url, startedAt: Date.now(), guests: [] };
-    listener ??= await Jam.addListener("jamRequest", (request) => {
-      void handle(request)
-        .catch(() => ({ status: 500, body: { error: "Algo falló en MURMUR. Intenta de nuevo." } }))
-        .then(({ status, body }) => Jam.respond({ id: request.id, status, body: JSON.stringify(body) }).catch(() => {}));
-    });
+    session = { url: started.url!, localUrl: started.localUrl, online: started.online, startedAt: Date.now(), guests: [] };
+    listeners = await Promise.all([
+      Jam.addListener("jamRequest", (request) => {
+        void handle(request)
+          .catch(() => ({ status: 500, body: { error: "Algo falló en MURMUR. Intenta de nuevo." } }))
+          .then(({ status, body }) => Jam.respond({ id: request.id, status, body: JSON.stringify(body) }).catch(() => {}));
+      }),
+      Jam.addListener("jamOnline", ({ online }) => { if (session && session.online !== online) { session = { ...session, online }; changed(); } }),
+      // "Terminar JAM" in the notification.
+      Audio.addListener("onJamEnd", () => void stopJam()),
+    ]);
     unsubscribe = player.subscribe(() => publish());
-  } else session = { ...session, url: started.url };
-  lastPublished = "";
+  } else session = { ...session, url: started.url!, localUrl: started.localUrl, online: started.online };
+  sent = { body: "", position: 0, at: 0 };
   publish(true);
   changed();
   return session;
 }
 
-/** The QR changes when the phone moves to another Wi-Fi or turns its hotspot on. */
+/** The local address changes when the phone moves to another Wi-Fi or turns its hotspot on. */
 export async function refreshJamAddress() {
   if (!session) return;
-  const { url } = await Jam.address().catch(() => ({ url: undefined }));
-  if (url && url !== session.url) { session = { ...session, url }; changed(); }
+  const found = await Jam.address().catch(() => undefined);
+  if (!session || !found?.url) return;
+  if (found.online === session.online && found.localUrl === session.localUrl) return;
+  session = { ...session, online: found.online, localUrl: found.localUrl };
+  changed();
 }
 
 export async function stopJam() {
   await Jam.stop().catch(() => {});
-  await listener?.remove().catch(() => {});
-  listener = undefined;
+  await Promise.all(listeners.map((l) => l.remove().catch(() => {})));
+  listeners = [];
   unsubscribe?.();
   unsubscribe = undefined;
   clearTimeout(publishTimer);
+  publishTimer = undefined;
   session = undefined;
   adds.clear();
+  bursts.clear();
+  offered.clear();
+  extras.clear();
   changed();
 }

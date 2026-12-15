@@ -1,3 +1,4 @@
+import { readSongLink, songFromLink } from "./core/songLink";
 import { MotionGlyph } from "./components/MotionGlyph";
 import { motionMs, release, settle, settleCss, songStep } from "./core/motion";
 import { HomeFeed } from "./components/HomeFeed";
@@ -9,7 +10,7 @@ import { PlayerLayer, type PlayerRiseHandle } from "./components/PlayerLayer";
 import { MiniTrackSwap } from "./components/MiniTrackSwap";
 import { Unfold } from "./components/Unfold";
 import { navTransitionRunning } from "./core/viewTransition";
-import { restoreUpcoming, settleReorder, withoutUpcoming } from "./core/gestures";
+import { coverSwipe, restoreUpcoming, settleReorder, withoutUpcoming } from "./core/gestures";
 import { useMiniRise } from "./components/useMiniRise";
 import { CoverDoubleTap } from "./components/CoverDoubleTap";
 import { QueueRemoveReveal, useQueueRowGestures } from "./components/QueueRowGestures";
@@ -149,6 +150,9 @@ import type { MomentMixResult } from "./core/momentMix";
 import { heardLabel, spokenReply } from "./core/voiceReplies";
 import { checkForUpdate, dismissUpdate } from "./core/updates";
 import { chooseSpotifyRoute } from "./core/spotifyBridge";
+import { syncLike } from "./core/platforms";
+import { favouriteArtists, getTaste } from "./core/taste";
+import { guestModeOn } from "./core/tasteGuard";
 import { UpdateCard, installRelease } from "./components/UpdateCard";
 import { GuestModeSetting } from "./components/GuestModeSetting";
 import { PullToRefresh } from "./components/PullToRefresh";
@@ -226,7 +230,7 @@ const mixNames = {
   radar: "Radar de descubrimiento",
 };
 const modes: { value: MixMode; label: string }[] = [
-  { value: "off", label: "Off" },
+  { value: "off", label: "Apagado" },
   { value: "smooth", label: "Suave 5s" },
   { value: "dj", label: "DJ 10s" },
 ];
@@ -266,7 +270,7 @@ function Badge({ source }: { source: string }) {
       {source === "spotify"
         ? "SPOTIFY"
         : source === "youtube"
-          ? "YT AUDIO"
+          ? "YOUTUBE"
           : "MIX"}
     </span>
   );
@@ -301,6 +305,8 @@ export default function App() {
     nav.push({ view: next.view });
   };
   const expanded = !!nav.route.player;
+  const expandedNow = useRef(expanded);
+  expandedNow.current = expanded;
   // «Deslizar hacia abajo» on Inicio: your providers' feeds and the moment mix are asked again.
   const [homeRefresh, setHomeRefresh] = useState(0);
   const [homeLoading, setHomeLoading] = useState(false);
@@ -369,6 +375,16 @@ export default function App() {
   });
   const [busy, setBusy] = useState("");
   const [online, setOnline] = useState(navigator.onLine);
+  // «Modo invitado»: what others play is not written in the owner's YouTube Music history either.
+  useEffect(() => {
+    if (!isNative || !status.youtube) return;
+    const write = () => void Auth.setYouTubeHistorySync({ enabled: !guestModeOn() }).catch(() => {});
+    write();
+    const timer = setInterval(write, 60_000);
+    // The owner's taste is made in the background, so the first recommendations already know it.
+    const taste = setTimeout(() => void getTaste(), 8000);
+    return () => { clearInterval(timer); clearTimeout(taste); };
+  }, [status.youtube]);
   // First verified Spotify account: Premium plays Spotify itself inside MURMUR, Free its twin.
   useEffect(() => {
     if (!isNative || !status.spotify) return;
@@ -711,7 +727,8 @@ export default function App() {
   const unlike = async (track: QueueItem) => {
     await unlikeSong(track.id);
     haptic("confirm");
-    notify("Quitada de Guardadas", "info", { label: "Deshacer", run: () => void guard(() => likeSong(track)) });
+    notify("Quitada de Guardadas", "info", { label: "Deshacer", run: () => void guard(async () => { await likeSong(track); void syncLike(track, true, status); }) });
+    void syncLike(track, false, status);
   };
   const toggleLike = (track: QueueItem) => (likedIds.has(track.id) ? unlike(track) : save(track));
   const removeFromCollection = async (playlist: Playlist, track: QueueItem) => {
@@ -725,18 +742,8 @@ export default function App() {
   const save = async (track: QueueItem) => {
     await likeSong(track);
     notify("Canción guardada en tu biblioteca local.", "success");
-    if (track.source === "spotify" && status.spotify) {
-      try {
-        await Auth.spotifyRequest({
-          path:
-            "/me/library?uris=" + encodeURIComponent(track.spotifyUri || ""),
-          method: "PUT",
-        });
-        notify("Canción guardada en tu biblioteca y en Spotify.", "success");
-      } catch (e) {
-        notify("Guardada localmente. Spotify: " + (e as Error).message);
-      }
-    }
+    const where = await syncLike(track, true, status);
+    if (where.length) notify(`Guardada en MURMUR, ${where.join(" y ")}.`, "success");
   };
   /**
    * A queue row swiped away. Never the song playing (false: the row springs back); "Deshacer" puts it
@@ -795,6 +802,13 @@ export default function App() {
               : "Temporizador desactivado.",
       );
     });
+  // Your artists for the cards that look for live takes, demos and remixes: others on each visit.
+  const [yours, setYours] = useState<string[]>([]);
+  useEffect(() => {
+    if (tab !== "search" && tab !== "home") return;
+    void getTaste().then((taste) => setYours(favouriteArtists(taste, 16)
+      .map((name) => ({ name, r: Math.random() })).sort((a, b) => a.r - b.r).slice(0, 4).map(({ name }) => name))).catch(() => {});
+  }, [tab]);
   const startSearch = (value: string, source = "all") => {
     setQuery(value);
     setProvider(source);
@@ -1032,33 +1046,10 @@ export default function App() {
         "onSharedUrlReceived",
         (e) =>
           void guard(async () => {
-            const match = String(e.url).match(/https?:\/\/[^\s]+/);
-            if (!match) throw new Error("No se encontró un enlace compatible.");
-            const url = new URL(match[0]);
-            let track: QueueItem | undefined;
-            if (url.hostname === "open.spotify.com") {
-              const id = url.pathname.match(/\/track\/([a-zA-Z0-9]{22})/)?.[1];
-              if (id)
-                track = spotifyTrack(
-                  (await Auth.spotifyRequest({ path: "/tracks/" + id })).data,
-                );
-            } else if (
-              url.hostname === "youtu.be" ||
-              /(^|\.)youtube\.com$/.test(url.hostname)
-            ) {
-              const id =
-                url.hostname === "youtu.be"
-                  ? url.pathname.slice(1)
-                  : url.searchParams.get("v") ||
-                    url.pathname.match(/\/(?:shorts|live)\/([\w-]+)/)?.[1];
-              if (id && /^[\w-]{11}$/.test(id))
-                track = (await Audio.getTrackInfo({ videoId: id })).track;
-            }
-            if (!track)
-              throw new Error(
-                "Comparte un enlace de canción de Spotify o video de YouTube.",
-              );
-            latestNative.current.setShared(track);
+            const link = readSongLink(String(e.url));
+            if (!link || typeof link === "string")
+              throw new Error("Comparte un enlace de canción de Spotify o video de YouTube.");
+            latestNative.current.setShared(await songFromLink(link));
           }),
       );
       void CapacitorApp.addListener("backButton", () => {
@@ -1718,7 +1709,7 @@ export default function App() {
                   <button
                     aria-label="Buscar rarezas"
                     onClick={() =>
-                      startSearch("unreleased live session", "youtube")
+                      startSearch(yours[0] ? `${yours[0]} en vivo` : "unreleased live session", "youtube")
                     }
                   >
                     <ArrowUpRight size={20} />
@@ -1751,7 +1742,9 @@ export default function App() {
                 ) : (
                   <button
                     className="discovery-banner"
-                    onClick={() => startSearch("live session", "youtube")}
+                    onClick={() => playlists.some((p) => p.id === "auto:live" && p.trackIds.length)
+                      ? nav.push({ view: "library", playlistId: "auto:live" })
+                      : startSearch(yours[0] ? `${yours[0]} en vivo` : "live session", "youtube")}
                   >
                     <div className="live-art">
                       <Radio size={35} />
@@ -2016,41 +2009,26 @@ export default function App() {
                 )}
                 <h2 className="browse-heading">Explora algo distinto</h2>
                 <div className="browse-grid">
-                  {[
-                    {
-                      title: "Sesiones en vivo",
-                      q: "live session",
-                      class: "browse-live",
-                      icon: Radio,
-                    },
-                    {
-                      title: "Demos e inéditas",
-                      q: "unreleased demo",
-                      class: "browse-demo",
-                      icon: Disc3,
-                    },
-                    {
-                      title: "Mezclas y remixes",
-                      q: "remix",
-                      class: "browse-mix",
-                      icon: Shuffle,
-                    },
-                    {
-                      title: "Conciertos completos",
-                      q: "full concert",
-                      class: "browse-concert",
-                      icon: AudioLines,
-                    },
-                  ].map((c) => (
-                    <button
+                  {([
+                    { title: "Sesiones en vivo", q: "live session", class: "browse-live", icon: Radio, mix: "auto:live" },
+                    { title: "Demos e inéditas", q: "demo", class: "browse-demo", icon: Disc3 },
+                    { title: "Mezclas y remixes", q: "remix", class: "browse-mix", icon: Shuffle },
+                    { title: "Conciertos completos", q: "concierto completo", class: "browse-concert", icon: AudioLines },
+                  ] as { title: string; q: string; class: string; icon: typeof Radio; mix?: string }[]).map((c, i) => {
+                    // Each card starts from one of your artists (another one each time), never from
+                    // "live session" in general.
+                    const artist = yours.length ? yours[i % yours.length] : undefined;
+                    const list = c.mix && playlists.some((p) => p.id === c.mix && p.trackIds.length) ? c.mix : undefined;
+                    return <button
                       className={c.class}
                       key={c.title}
-                      onClick={() => startSearch(c.q, "youtube")}
+                      onClick={() => list ? nav.push({ view: "library", playlistId: list })
+                        : startSearch(artist ? `${artist} ${c.q}` : c.q, "youtube")}
                     >
-                      <strong>{c.title}</strong>
+                      <strong>{c.title}{(list || artist) && <small>{list ? "De tus artistas" : `De ${artist}`}</small>}</strong>
                       <c.icon size={54} />
-                    </button>
-                  ))}
+                    </button>;
+                  })}
                 </div>
                 <p className="help-copy">
                   Desliza una canción a la derecha para escucharla a
@@ -2441,7 +2419,7 @@ export default function App() {
               <div className="setting-label">
                 <Shuffle size={21} />
                 <div>
-                  <strong>Auto-Mix</strong>
+                  <strong>Mezcla automática</strong>
                   <p>Potencia constante entre pistas de YouTube</p>
                 </div>
               </div>
@@ -2683,15 +2661,14 @@ export default function App() {
             fling=".mini-track:not([data-leaving])"
             onSwipe={(direction) => {
               haptic();
-              // Anterior past the first seconds restarts the song: then the cover springs back instead.
-              const live = player.getSnapshot();
-              const changes = direction < 0
-                ? !!player.nextTrack
-                : live.index > 0 && !(live.position > 3 && !live.loading);
+              // A swipe never restarts the song: with none before it, the cover springs back.
+              if (direction > 0) {
+                miniFlungAt.current = performance.now();
+                return player.previousSong();
+              }
+              const changes = !!player.nextTrack;
               if (changes) miniFlungAt.current = performance.now();
-              void guard(() =>
-                direction < 0 ? player.next() : player.previous(),
-              );
+              void guard(() => player.next());
               return changes;
             }}
           >
@@ -2710,7 +2687,7 @@ export default function App() {
                   <small>
                     {current.artist}{" "}
                     <span className="mini-source">
-                      {current.source === "spotify" ? "SPOTIFY" : "YT AUDIO"}
+                      {current.source === "spotify" ? "SPOTIFY" : "YOUTUBE"}
                     </span>
                   </small>
                 </span>
@@ -2840,10 +2817,11 @@ export default function App() {
                 dragSnapToOrigin
                 whileDrag={{ scale: 0.97 }}
                 onDragEnd={(_, info) => {
-                  const distance = info.offset.x + info.velocity.x * 0.18;
-                  if (Math.abs(distance) < 90) return;
+                  const direction = expandedNow.current ? coverSwipe(info.offset.x, info.offset.y, info.velocity.x) : 0;
+                  if (!direction) return;
                   haptic();
-                  void guard(() => (distance < 0 ? player.next() : player.previous()));
+                  if (direction < 0) void guard(() => player.next());
+                  else player.previousSong();
                 }}
               >
                 {/* Double-tap saves (the same save as "Guardar canción actual"); saved already: only the heart. */}
@@ -2894,8 +2872,8 @@ export default function App() {
                         : "SPOTIFY CONNECT") +
                       (state.deviceName ? " · " + state.deviceName : "")
                     : current.offlinePath
-                      ? "AUDIO LOCAL · OFFLINE"
-                      : "AUDIO · MEJOR DISPONIBLE"}
+                      ? "DESCARGADA EN EL TELÉFONO"
+                      : "MEJOR CALIDAD DISPONIBLE"}
                 </span>
                 {state.playing && <Equalizer />}
               </div>
@@ -3001,7 +2979,7 @@ export default function App() {
                 {isNative && <JamButton onOpen={() => nav.sheet("jam")} />}
               </div>
               <p className="mix-mode-note">
-                Auto-Mix · {modes.find((m) => m.value === state.mode)?.label}
+                Mezcla automática · {modes.find((m) => m.value === state.mode)?.label}
               </p>
               {state.error && (
                 <div className="error-box" role="alert">

@@ -29,6 +29,7 @@ import { offerVoiceChoices } from "./voiceChoices";
 import { moodByKey, type Mood } from "./moods";
 import { unlikeSong } from "./libraryEdit";
 import { catalogueRank, exactName } from "./voiceCatalogue";
+import { affinity, getTaste } from "./taste";
 
 async function playbackResult(action: () => Promise<unknown>, message: string, note = "") {
   await action();
@@ -372,14 +373,18 @@ export async function moodForYou(mood: Mood, extra = ""): Promise<{ tracks: Queu
     mine = oncePerSong([...direct, ...interleaveTwo(pools[0] ?? [], pools[1] ?? [])].filter((t) => !longForm(t)));
     list = "tu " + chip.title + " de YouTube Music";
   }
+  // Both platforms' taste decides, not only YouTube's: the owner's artists and those close to them first.
+  const taste = await getTaste().catch(() => undefined);
+  const close = (t: QueueItem) => (taste ? affinity(taste, t.artist) : 0);
   if (mine.length >= 15) {
     // Lightly shuffled so asking twice doesn't give the same order; the shelves' own order mostly kept.
-    const tracks = mine.map((t, i) => ({ t, s: -i + Math.random() * 6 })).sort((a, b) => b.s - a.s).map((x) => x.t).slice(0, 30);
+    const tracks = mine.map((t, i) => ({ t, s: -i + close(t) * 14 + Math.random() * 6 })).sort((a, b) => b.s - a.s).map((x) => x.t).slice(0, 30);
     return { tracks, list };
   }
   const general = await vibeFromCatalogue([mood.query, extra].filter(Boolean).join(" "));
   const used = new Set(mine.map(songKey));
-  return { tracks: [...mine, ...general.tracks.filter((t) => !used.has(songKey(t)))].slice(0, 30), list: list ?? general.list };
+  const rest = general.tracks.filter((t) => !used.has(songKey(t))).map((t, i) => ({ t, s: -i * 0.4 + close(t) * 20 })).sort((a, b) => b.s - a.s).map((x) => x.t);
+  return { tracks: [...mine, ...rest].slice(0, 30), list: list ?? general.list };
 }
 
 async function playVibeFromCatalogue(query: string, moodKey?: string, extra = "") {

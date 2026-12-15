@@ -36,9 +36,10 @@ MURMUR junta en una sola app la música que tienes en **Spotify** y en **YouTube
 - **Spotify dentro de MURMUR.** Suena desde Spotify sin abrir su app; si una canción falla, MURMUR pone la misma grabación de YouTube Music.
 - **YouTube Music con tu cuenta.** Tus playlists, mixes, álbumes y recomendaciones.
 - **Inicio que se renueva.** Desliza hacia abajo y «Para ti» cambia: secciones según el ánimo, otras canciones al frente y otras de tus favoritas de Spotify.
-- **JAM.** Tus amigos escanean un QR y, desde su navegador y sin instalar nada, buscan, añaden y ordenan canciones en tu cola. Lo que pongan no cambia tus recomendaciones, salvo que tú le des ♥.
+- **Recomendaciones de las dos plataformas.** MURMUR junta lo que escuchas en Spotify y en YouTube Music para elegir lo que sigue, el aleatorio y las playlists de «Hecho para ti», con música que aún no has oído.
+- **JAM desde cualquier lugar.** Tus amigos abren un enlace o escanean un QR, sin instalar nada y sin estar en tu Wi‑Fi. Ven la carátula y la letra, añaden canciones (también pegando un enlace de Spotify o YouTube) y guardan las que les gusten. Lo que pongan no cambia tus recomendaciones, salvo que tú le des ♥.
 - **Compartir.** Manda el enlace de la canción de YouTube Music o de Spotify, según dónde esté.
-- **La música no se detiene.** Después de una canción suelta vienen 15 afines, empezando por las que sueles poner después. Aleatorio trae otras 15 y la cola se rellena sola.
+- **La música no se detiene.** Después de una canción suelta vienen otras afines a ese artista y a tu gusto, distintas cada vez, y la cola se rellena sola.
 - **Voz «Ok MURMUR».** Pide una canción, un artista o un mix sin tocar la pantalla. Entiende pedidos vagos como YouTube: «iwachu» es «Chop Suey!».
 - **Android Auto.** Tu biblioteca y tus mixes en la pantalla del coche.
 - **Letras sincronizadas.** La línea que suena se ilumina; toca una para saltar a ese momento.

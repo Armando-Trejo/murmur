@@ -6,6 +6,19 @@ object MusicMetadata {
     private var lastRequest = 0L
     private val cache = mutableMapOf<String, JSONObject>()
     private fun json(url: String): JSONObject = NativeNetwork.client.newCall(okhttp3.Request.Builder().url(url).header("User-Agent", "Murmur/1.0 (personal Android music library)").header("Accept", "application/json").build()).execute().use { response -> check(response.isSuccessful) { "Metadatos no disponibles (${response.code})" }; JSONObject(response.body?.string() ?: "{}") }
+    private fun plain(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}+"), "").lowercase().replace(Regex("[^a-z0-9]+"), "")
+    /** Up to 20 artists close to this one, most similar first. Empty when the name is not found. */
+    fun related(candidate: String): org.json.JSONArray {
+        val names = org.json.JSONArray()
+        val data = json("https://api.deezer.com/search/artist?limit=8&q=" + Uri.encode(candidate)).optJSONArray("data")
+        val match = (0 until (data?.length() ?: 0)).map { data!!.getJSONObject(it) }
+            .filter { plain(it.optString("name")).let { name -> name.isNotEmpty() && name == plain(candidate) } }
+            .maxByOrNull { it.optLong("nb_fan") } ?: return names
+        val related = json("https://api.deezer.com/artist/${match.getLong("id")}/related?limit=20").optJSONArray("data")
+        for (i in 0 until (related?.length() ?: 0)) names.put(related!!.getJSONObject(i).optString("name"))
+        return names
+    }
     @Synchronized fun artist(candidate: String): JSONObject {
         cache[candidate.lowercase()]?.let { return it }
         val result = JSONObject().put("name", candidate).put("tags", org.json.JSONArray()).put("related", org.json.JSONArray())

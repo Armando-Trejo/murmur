@@ -293,6 +293,28 @@ class AuthBridgePlugin : Plugin() {
             else JSObject().put("found",true).put("text",found.text).put("source",found.source)
         }
     }
+    /** What the owner played lately in YouTube Music, on any device. */
+    @PluginMethod fun youtubeHistory(call: PluginCall) = async(call) {
+        withContext(Dispatchers.IO) { JSObject().put("shelves", youtube().history()) }
+    }
+    @PluginMethod fun youtubeShelves(call: PluginCall) = async(call) {
+        val page = call.getString("page") ?: error("Falta la página")
+        withContext(Dispatchers.IO) { JSObject().put("shelves", youtube().shelves(page)) }
+    }
+    @PluginMethod fun youtubeLike(call: PluginCall) = async(call) {
+        val video = call.getString("videoId") ?: error("Falta la canción")
+        withContext(Dispatchers.IO) { youtube().like(video, call.getBoolean("liked", true) != false); JSObject().put("done", true) }
+    }
+    /** Whether what plays from YouTube is written in the owner's YouTube Music history. */
+    @PluginMethod fun setYouTubeHistorySync(call: PluginCall) {
+        YouTubeListening.setEnabled(context, call.getBoolean("enabled", true) != false)
+        call.resolve(JSObject().put("last", YouTubeListening.last).put("lastOk", YouTubeListening.lastOk))
+    }
+    /** Artists close to one (Deezer's public graph), many and without waiting on MusicBrainz. */
+    @PluginMethod fun relatedArtists(call: PluginCall) = async(call) {
+        val artist = call.getString("artist")?.trim()?.take(120)?.takeIf { it.isNotBlank() } ?: error("Falta el artista")
+        withContext(Dispatchers.IO) { JSObject().put("related", MusicMetadata.related(artist)) }
+    }
     @PluginMethod fun youtubeHome(call: PluginCall) = async(call) {
         val params = call.getString("params")?.takeIf { it.matches(Regex("[A-Za-z0-9_%=-]{4,400}")) }
         withContext(Dispatchers.IO) { JSObject().put("shelves", youtube().home(params)) }

@@ -101,7 +101,10 @@ export function SeekBar({
             setDraft(value);
             if (!dragging.current) commit(value);
           }}
-          onPointerUp={(event) => release(Number(event.currentTarget.value))}
+          onPointerUp={(event) => {
+            // Only a drag that began here moves the song (not a finger that arrives from elsewhere).
+            if (dragging.current) release(Number(event.currentTarget.value));
+          }}
           onPointerCancel={() => {
             dragging.current = false;
             setScrubbing(false);

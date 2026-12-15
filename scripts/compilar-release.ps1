@@ -7,6 +7,10 @@ $root = Split-Path $PSScriptRoot -Parent
 $access = & "E:\INEDITO\boveda\obtener-acceso.ps1" -Nombre murmur-firma
 $env:MURMUR_KEYSTORE = $access.Url
 $env:MURMUR_KEYSTORE_PASSWORD = $access.Credencial.GetNetworkCredential().Password
+# Java on Windows opens a local socket in TEMP; a long or restricted path there breaks Gradle.
+$sockets = Join-Path $env:USERPROFILE ".gradle\tmp"
+New-Item -ItemType Directory -Force $sockets | Out-Null
+$env:JAVA_TOOL_OPTIONS = "-Djdk.net.unixdomain.tmpdir=$sockets"
 try {
   if (-not $env:JAVA_HOME) { $env:JAVA_HOME = Split-Path (Split-Path (Get-Command java).Source) }
   Push-Location $root

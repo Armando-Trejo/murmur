@@ -1,4 +1,5 @@
-import type { FeedShelf } from "../native";
+import type { FeedItem, FeedShelf } from "../native";
+import { affinity, type Taste } from "./taste";
 
 /**
  * Each reload of «Para ti» should look new, like pulling to refresh in Spotify or YouTube Music.
@@ -70,4 +71,43 @@ export function withoutGeneric(shelves: FeedShelf[]): FeedShelf[] {
     .map((shelf) => ({ shelf, items: shelf.items.filter((item) => !genericPlaylist(item)) }))
     .filter(({ shelf, items }) => items.length >= Math.min(3, shelf.items.length) && items.length > 0)
     .map(({ shelf, items }) => ({ ...shelf, items }));
+}
+
+/** YouTube Music's own mixes for the account («My Mix», «Supermix», «Discover Mix»…). */
+const personalMix = (item: Pick<FeedItem, "id">) => /^RD(TMAK|MM)/.test(item.id);
+const NOT_NAMES = /^(sencillo|single|[aá]lbum|ep|playlist|lista|canci[oó]n|song|video|artista|artist|youtube music|m[uú]sica|\d.*)$/i;
+
+/**
+ * How much a card is the owner's: 0..1 from the artists it names. Undefined when it names none (a
+ * community playlist), so nothing can be said about it.
+ */
+export function cardAffinity(item: FeedItem, taste: Taste): number | undefined {
+  if (personalMix(item)) return 1;
+  if (item.track) return affinity(taste, item.track.artist);
+  if (item.artistId) return affinity(taste, item.title);
+  const names = (item.subtitle ?? "").split(/\s*[•·,&]\s*|\s+y\s+/).map((n) => n.trim()).filter((n) => n && !NOT_NAMES.test(n));
+  const named = names.map((n) => affinity(taste, n));
+  const best = Math.max(0, ...named);
+  if (best > 0) return best;
+  // An album always names who made it; a playlist names its author, which says nothing.
+  return item.id.startsWith("MPREb") ? 0 : undefined;
+}
+
+/**
+ * Keeps each section close to the owner: cards by their artists and the ones near them come first, and
+ * unknown ones stay only as a few at the end (`strict`: none, for new releases and moods, which the
+ * providers fill with what is popular for everyone). A section without enough of them goes.
+ * With no taste yet (new account) everything stays as the provider sent it.
+ */
+export function byTaste(shelves: FeedShelf[], taste: Taste, strict = false, min = 3): FeedShelf[] {
+  if (!Object.keys(taste.artists).length) return shelves;
+  return shelves.flatMap((shelf) => {
+    const scored = shelf.items.map((item) => ({ item, score: cardAffinity(item, taste) }));
+    const yours = scored.filter((s) => (s.score ?? 0) > 0);
+    const unsaid = scored.filter((s) => s.score === undefined);
+    const strangers = scored.filter((s) => s.score === 0);
+    if (strict) return yours.length >= min ? [{ ...shelf, items: yours.map((s) => s.item) }] : [];
+    const kept = [...yours, ...unsaid, ...strangers.slice(0, Math.floor(yours.length / 3))];
+    return kept.length >= Math.min(min, shelf.items.length) && kept.length ? [{ ...shelf, items: kept.map((s) => s.item) }] : [];
+  });
 }

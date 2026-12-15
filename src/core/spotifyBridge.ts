@@ -25,13 +25,24 @@ const VIA_KEY = "murmur.spotifyVia";
  * Spotify songs play through their YouTube Music twin unless Spotify's own player was chosen
  * ("spotify"), automatically for Premium accounts or in Opciones.
  */
-export const spotifyViaYouTube = () => typeof localStorage === "undefined" || localStorage.getItem(VIA_KEY) !== "spotify";
+export const spotifyViaYouTube = () => typeof localStorage === "undefined" || localStorage.getItem(VIA_KEY) !== "spotify" || spotifyResting();
+const REST_KEY = "murmur.spotifyRest";
+const spotifyResting = (now = Date.now()) => Number(localStorage.getItem(REST_KEY) || 0) > now;
+/**
+ * Spotify's player could not start: the twins play for a while and then Spotify is tried again. It
+ * used to be forever, so one bad moment left every Spotify song playing from YouTube.
+ */
+export function restSpotify(minutes = 30) {
+  try { localStorage.setItem(REST_KEY, String(Date.now() + minutes * 60_000)); } catch { /* ignore */ }
+}
 export function setSpotifyViaYouTube(value: boolean) {
+  localStorage.removeItem(REST_KEY);
   if (value) localStorage.removeItem(VIA_KEY);
   else localStorage.setItem(VIA_KEY, "spotify");
 }
 
-const ROUTE_SET = "murmur.spotifyRouteSet";
+// Version 2: earlier versions moved to YouTube for good after any failure, so the choice is made once more.
+const ROUTE_SET = "murmur.spotifyRouteSet2";
 /** True once the person (or the first automatic choice) settled how Spotify sounds. */
 export const spotifyRouteSettled = () => typeof localStorage !== "undefined" && localStorage.getItem(ROUTE_SET) === "1";
 export function settleSpotifyRoute() {
@@ -98,6 +109,11 @@ export function pickTwin(track: Pick<QueueItem, "title" | "artist" | "duration">
 }
 
 const memory = new Map<string, YouTubeSong | null>();
+
+/** A twin already known (the YouTube song a Spotify entry came from). */
+export function rememberTwin(id: string, song: YouTubeSong) {
+  if (!memory.get(id)) memory.set(id, song);
+}
 
 /** YouTube Music twin of a Spotify track, cached on the device (null means "no safe match"). */
 export async function youtubeTwin(track: QueueItem): Promise<YouTubeSong | undefined> {

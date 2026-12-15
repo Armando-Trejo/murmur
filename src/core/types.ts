@@ -60,6 +60,12 @@ export interface QueueItem extends CustomArtwork {
   smart?: boolean;
   /** Added because the queue was about to end, so music never stops; stays when shuffle is turned off. */
   continuation?: boolean;
+  /** Where MURMUR's curator found this song (curator.ts), to learn from how it goes. */
+  pickedBy?: string;
+  /** Which platform plays this MURMUR pick is settled (platforms.ts). */
+  platformSet?: boolean;
+  /** The owner had not heard it before, as far as MURMUR knows. */
+  firstTime?: boolean;
   /** The mood this song was picked for, as the presenter says it ("algo triste"). */
   mood?: string;
   /** Key of that mood (moods.ts). */
@@ -101,4 +107,6 @@ export interface HistoryEntry {
   skipped: boolean;
   /** Played with «Modo invitado» on: kept in the history, never teaches taste. */
   guest?: boolean;
+  /** Who put it on: the owner, or MURMUR (endless queue, shuffle picks). Older entries have none. */
+  by?: "owner" | "murmur";
 }
