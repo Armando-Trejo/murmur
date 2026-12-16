@@ -95,6 +95,12 @@ header{display:flex;align-items:center;justify-content:space-between;gap:12px;mi
 .row{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:12px;align-items:center;padding:7px 4px 7px 8px;border-radius:14px;transition:background .2s}
 .row>img,.row>.ph{width:52px;height:52px;border-radius:9px;object-fit:cover;background:var(--active)}
 .open{display:block;min-width:0;text-align:left;width:100%}
+/* A DJ's row plays when tapped: the cover says so. */
+.row.tap{cursor:pointer}
+.row.tap::before{content:"";position:absolute;left:8px;top:50%;width:52px;height:52px;margin-top:-26px;border-radius:9px;pointer-events:none;background:rgba(0,0,0,.38) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23fff'%3E%3Cpath d='M8 5.5v13a.6.6 0 0 0 .9.5l10.4-6.5a.6.6 0 0 0 0-1L8.9 5a.6.6 0 0 0-.9.5z'/%3E%3C/svg%3E") center/26px no-repeat}
+.row.tap:active,.row.tap.starting{background:rgba(var(--brand-rgb),.2)!important}
+.row.tap.starting::before{animation:sh2 .7s ease-in-out infinite alternate}
+@keyframes sh2{to{opacity:.45}}
 .row strong{display:block;font-size:.94rem;font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row span.s{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:.82rem;margin-top:3px}
 .row span.s>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -169,7 +175,7 @@ body:has(.sheet:not([hidden])){overflow:hidden}
   .live:not(.wait):not(.off) span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   body:has(.sheet:not([hidden])) .toast{bottom:auto;top:calc(22px + env(safe-area-inset-top))}
   .field button{height:44px;min-width:44px}.handle{width:44px}.open{min-height:44px}
-  .row .tool[data-open]{display:none}body.typing .side{min-height:100dvh}
+  .row:not(.tap) .tool[data-open]{display:none}body.typing .side{min-height:100dvh}
   /* Singing along: the song shrinks to a strip and the words take the rest of the screen. */
   body[data-view=lyrics] .app{height:100dvh;display:flex;flex-direction:column;padding-bottom:calc(10px + var(--safe-b))}
   body[data-view=lyrics] .now{display:grid;grid-template-columns:60px minmax(0,1fr) auto;column-gap:14px;align-items:center;text-align:left;padding:12px 0 0}
@@ -309,6 +315,8 @@ body:has(.sheet:not([hidden])){overflow:hidden}
   const PLAY = `<svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>`;
   const PAUSE = `<svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>`;
   const amDj = () => !!(state && state.djs && state.djs.includes(me));
+  /** A DJ's tap plays the song (older apps do not know how: there it still adds or opens). */
+  const taps = () => amDj() && !!state.play;
   const DJ_ONLY = "Solo un DJ puede hacer esto. Pídele a quien te invitó que te haga DJ.";
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const https = (url) => /^https:\/\//.test(url || "");
@@ -454,7 +462,7 @@ body:has(.sheet:not([hidden])){overflow:hidden}
     state = next;
     status("", "En vivo");
     renderNow(); renderQueue();
-    if (before && wasDj !== amDj()) { if (lastResults.length) renderResults(lastResults); toast(amDj() ? "Ya eres DJ: pausa, salta y pon canciones primero" : "Ya no eres DJ"); }
+    if (before && wasDj !== amDj()) { if (lastResults.length) renderResults(lastResults); toast(taps() ? "Ya eres DJ: toca una canción y suena al momento" : amDj() ? "Ya eres DJ: pausa, salta y pon canciones primero" : "Ya no eres DJ"); }
   }
   function end() {
     if (ended) return;
@@ -587,6 +595,7 @@ body:has(.sheet:not([hidden])){overflow:hidden}
     const draw = (links) => {
       if (sheetSong !== song) return;
       $("songCard").innerHTML = `<div class="grab"></div><div class="song">${img(song.artworkUrl)}<div><strong>${esc(song.title)}</strong><span>${esc(song.artist)}</span></div><button class="x" data-close aria-label="Cerrar">${ICON.x}</button></div>` +
+        (inQueue && taps() ? `<button class="opt" data-now><svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3.2v17.6L20.5 12z"/></svg><span>Que suene ya</span></button>` : "") +
         ["spotify", "youtube"].map((p) => {
           const exact = links && links.find((l) => l.platform === p), [label, find] = PLATFORM[p];
           return `<a class="opt" target="_blank" rel="noopener" href="${esc(exact ? exact.url : find(song.title + " " + song.artist))}">${ICON[p]}<span>${exact || !links ? "Guardar en " + label : "Buscar en " + label}<small>${!links ? "Buscando la canción…" : exact ? "Se abre y ahí la agregas con un toque" : "Se abre con la búsqueda hecha"}</small></span></a>`;
@@ -605,6 +614,7 @@ body:has(.sheet:not([hidden])){overflow:hidden}
     const song = sheetSong;
     if (e.target === $("songSheet") || e.target.closest("[data-close]")) return closeSong();
     if (e.target.closest("[data-keep]")) { saveSong(song); toast("Guardada"); }
+    else if (e.target.closest("[data-now]")) { closeSong(); playNow("play", { queueId: song.queueId }, song.title); }
     else if (e.target.closest("[data-first]")) { closeSong(); playNext(song.queueId); }
     else if (e.target.closest("[data-drop]")) { closeSong(); const li = [...$("queue").children].find((x) => x.dataset.id === song.queueId); if (li) removeSong(li); }
   });
@@ -644,28 +654,42 @@ body:has(.sheet:not([hidden])){overflow:hidden}
   let queueKey;
   function renderQueue() {
     if (dragging) return;
-    const up = state.upcoming || [], dj = amDj(), key = JSON.stringify([up, dj]);
+    const up = state.upcoming || [], dj = amDj(), tap = taps(), key = JSON.stringify([up, dj, tap]);
     if (key === queueKey) return;
     queueKey = key;
     $("count").textContent = up.length || "";
-    $("hint").hidden = !up.length || !!store.get("murmur.jam.hint");
+    $("hint").textContent = tap ? "Toca una canción y suena al momento. En ⋮ la guardas o la pones después." : "Toca una canción para guardarla en tu app.";
+    $("hint").hidden = !up.length || !!store.get(tap ? "murmur.jam.hintDj" : "murmur.jam.hint");
     $("queue").innerHTML = up.length ? up.map((t, i) => `
       <li class="sw" data-id="${esc(t.queueId)}" data-i="${i}" data-mine="${t.guest ? 1 : 0}">
         <div class="rv rv-r">${ICON.next}<span>Que suene después</span></div><div class="rv rv-l"><span>Quitar</span>${ICON.del}</div>
-        <div class="row">${img(t.artworkUrl)}
-        <button class="open" data-open><strong>${esc(t.title)}</strong><span class="s">${t.guest ? `<span class="from" title="La puso ${esc(t.guest)}">${t.guestId === me ? "Tú" : "De " + esc(t.guest)}</span>` : ""}<span>${esc(t.artist)}</span></span></button>
+        <div class="row${tap ? " tap" : ""}"${tap ? " data-play" : ""}>${img(t.artworkUrl)}
+        <button class="open" ${tap ? `aria-label="Reproducir ya ${esc(t.title)}, de ${esc(t.artist)}"` : "data-open"}><strong>${esc(t.title)}</strong><span class="s">${t.guest ? `<span class="from" title="La puso ${esc(t.guest)}">${t.guestId === me ? "Tú" : "De " + esc(t.guest)}</span>` : ""}<span>${esc(t.artist)}</span></span></button>
         <div class="tools"><button class="tool" data-open aria-label="Opciones de ${esc(t.title)}">${ICON.more}</button>${i || dj ? `<button class="tool handle" data-drag aria-label="Arrastra para ordenar ${esc(t.title)}">${ICON.grip}</button>` : `<span class="tool handle gap"></span>`}</div></div>
       </li>`).join("") : `<li class="empty">La cola está vacía. Busca una canción o pega un enlace arriba.</li>`;
   }
   $("queue").addEventListener("click", (e) => {
-    const li = e.target.closest(".sw"); if (!li || !e.target.closest("[data-open]") || Date.now() - swiped < 400) return;
-    const song = state.upcoming.find((t) => t.queueId === li.dataset.id); if (song) { store.set("murmur.jam.hint", "1"); $("hint").hidden = true; openSong({ ...song }); }
+    const li = e.target.closest(".sw"); if (!li || Date.now() - swiped < 400) return;
+    const song = state.upcoming.find((t) => t.queueId === li.dataset.id);
+    if (song && e.target.closest("[data-play]") && !e.target.closest(".tools")) { store.set("murmur.jam.hintDj", "1"); return playNow("play", { queueId: song.queueId }, song.title, li); }
+    if (song && e.target.closest("[data-open]")) { store.set("murmur.jam.hint", "1"); $("hint").hidden = true; openSong({ ...song }); }
   });
   async function removeSong(li) {
     buzz(); li.style.opacity = ".35";
     try { await api("remove", { body: { queueId: li.dataset.id } }); toast("Quitada de la cola"); }
     catch (err) { queueKey = ""; renderQueue(); toast(err.message); }
     refresh();
+  }
+  /** One tap, one song: the row lights up while the phone answers and a second tap does nothing. */
+  let starting = false;
+  async function playNow(name, body, title, li) {
+    if (starting) return;
+    starting = true; buzz(12);
+    const row = li && li.querySelector(".row"); if (row) row.classList.add("starting");
+    try { await api(name, { body }); toast(`Suena «${title.length > 34 ? title.slice(0, 33).trim() + "…" : title}»`); refresh(); return true; }
+    catch (err) { toast(err.message); refresh(); }
+    // The list has just moved up: the second half of a double tap must not land on another song.
+    finally { setTimeout(() => { starting = false; }, 700); if (row) row.classList.remove("starting"); }
   }
   async function playNext(queueId) {
     buzz();
@@ -714,8 +738,8 @@ body:has(.sheet:not([hidden])){overflow:hidden}
     lastResults = results;
     $("results").innerHTML = results.map((r, i) => { const on = added.has(r.key); return `
       <li class="sw" data-r="${i}"><div class="rv rv-r">${ICON.add}<span>${on ? "Ya está en la cola" : "Añadir a la cola"}</span></div>
-        <div class="row">${img(r.artworkUrl)}
-        <button class="open" data-add="${i}"><strong>${esc(r.title)}</strong><span class="s">${ICON[r.source] || ""}<span>${esc(r.artist)}${r.duration ? " · " + time(r.duration) : ""}</span></span></button>
+        <div class="row${taps() ? " tap" : ""}"${taps() ? ` data-play="${i}"` : ""}>${img(r.artworkUrl)}
+        <button class="open" ${taps() ? `aria-label="Reproducir ya ${esc(r.title)}, de ${esc(r.artist)}"` : `data-add="${i}"`}><strong>${esc(r.title)}</strong><span class="s">${ICON[r.source] || ""}<span>${esc(r.artist)}${r.duration ? " · " + time(r.duration) : ""}</span></span></button>
         <div class="radd">${amDj() && !on ? `<button class="addnext" data-next="${i}" aria-label="Poner ${esc(r.title)} después de esta">${ICON.next}</button>` : ""}<button class="add${on ? " done" : ""}" data-add="${i}" aria-label="${on ? esc(r.title) + " ya está en la cola" : "Añadir " + esc(r.title) + " a la cola"}">${on ? ICON.done : ICON.add}</button></div></div>
       </li>`; }).join("");
   }
@@ -766,10 +790,15 @@ body:has(.sheet:not([hidden])){overflow:hidden}
     try { const res = await api("add", { body: { key: r.key, next } }); toast(res.already ? "Ya estaba en la cola" : next ? "Sonará después de esta" : "Añadida a la cola"); refresh(); }
     catch (err) { added.delete(r.key); if (lastResults.includes(r)) renderResults(lastResults); toast(err.message); }
   }
+  async function playResult(i, li) {
+    const r = lastResults[i]; if (!r) return;
+    if (await playNow("add", { key: r.key, play: true }, r.title, li)) { added.add(r.key); if (lastResults.includes(r)) renderResults(lastResults); }
+  }
   $("results").addEventListener("click", (e) => {
     if (Date.now() - swiped < 400) return;
     const nx = e.target.closest("[data-next]"); if (nx) return addResult(+nx.dataset.next, true);
-    const btn = e.target.closest("[data-add]"); if (btn) addResult(+btn.dataset.add);
+    const btn = e.target.closest("[data-add]"); if (btn) return addResult(+btn.dataset.add);
+    const row = e.target.closest("[data-play]"); if (row && !e.target.closest(".radd")) playResult(+row.dataset.play, row.closest(".sw"));
   });
 
   let swiped = 0;

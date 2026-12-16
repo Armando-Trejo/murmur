@@ -51,6 +51,38 @@ class AudioRangeDataSourceTest {
         source.open(DataSpec.Builder().setUri("https://rr.example.googlevideo.com/videoplayback").setPosition(12345).setLength(273333).build())
         assertArrayEquals(bytes.copyOfRange(12345,285678),consume(source));assertEquals(listOf(12345L,274489L),upstream.requests.map{it.position})
     }
+    /** YouTube refuses the first link after its first block, as it did with «The Bay» at 64 s. */
+    private class RefusingSource(private val memory: MemorySource, private val refuses: (String) -> Boolean) : DataSource by memory {
+        val asked=mutableListOf<String>()
+        override fun open(dataSpec: DataSpec): Long {
+            asked.add(dataSpec.uri.toString())
+            if (dataSpec.position >= 262144 && refuses(dataSpec.uri.toString())) throw HttpDataSource.InvalidResponseCodeException(403,"Forbidden",null,emptyMap(),dataSpec,byteArrayOf())
+            return memory.open(dataSpec)
+        }
+        override fun getResponseHeaders()=memory.responseHeaders
+    }
+    private class Renewal(private val next: String?) : AudioRangeDataSource.Links {
+        var renewed=0;private var now: String?=null
+        override fun current(uri: String)=now ?: uri
+        override fun renew(uri: String): String? { renewed++;now=next;return next }
+    }
+    private val old="https://rr.example.googlevideo.com/videoplayback?id=old"
+    private val fresh="https://rr.example.googlevideo.com/videoplayback?id=fresh"
+    @Test fun aLinkRefusedHalfwayIsRenewedAtTheSameByteAndKeptForTheRest() {
+        val bytes=ByteArray(900000){(it%251).toByte()};val upstream=RefusingSource(MemorySource(bytes)){it==old};val links=Renewal(fresh)
+        val source=AudioRangeDataSource(upstream,links);source.open(DataSpec(Uri.parse(old)))
+        assertArrayEquals(bytes,consume(source));assertEquals(1,links.renewed)
+        assertEquals(listOf(old,old,fresh,fresh,fresh),upstream.asked)
+    }
+    @Test fun aRefusalThatCannotBeRenewedIsStillAnError() {
+        for(next in listOf(null,fresh)) {
+            val source=AudioRangeDataSource(RefusingSource(MemorySource(ByteArray(600000))){true},Renewal(next))
+            source.open(DataSpec(Uri.parse(old)))
+            try { consume(source);fail("A refused block must not become EOF") }
+            catch(error:HttpDataSource.InvalidResponseCodeException){assertEquals(403,error.responseCode)}
+            finally {source.close()}
+        }
+    }
     @Test fun offlineFilesAreNotSplitIntoHttpRanges() {
         val bytes=ByteArray(600000);val upstream=MemorySource(bytes);val source=AudioRangeDataSource(upstream)
         source.open(DataSpec(Uri.parse("file:///private/audio.m4a")));assertArrayEquals(bytes,consume(source));assertEquals(1,upstream.requests.size)

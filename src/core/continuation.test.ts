@@ -6,7 +6,7 @@ vi.mock("./magicShuffle", () => ({
     { id: "yt:2", source: "youtube", title: "Perfecta", artist: "Miranda!", duration: 200, tags: [] },
   ],
 }));
-import { continuationPicks, habitsAfter, spread } from "./continuation";
+import { continuationPicks, goingWell, habitsAfter, spread } from "./continuation";
 import { bestSong, oncePerSong, youtubeUnderstood } from "./VoiceCommandRouter";
 import type { HistoryEntry, QueueItem } from "./types";
 
@@ -80,4 +80,18 @@ describe("voice trusts what YouTube understood", () => {
     expect(youtubeUnderstood([], [song("z", "Some Vlog", "Someone")], "intro 2 de naruto")?.score).toBeLessThan(0.7));
   it("without YouTube's own answer, nothing is trusted (MURMUR offers options instead of guessing)", () =>
     expect(youtubeUnderstood([chop], [])).toBeUndefined());
+});
+
+describe("follows how the session goes", () => {
+  it("only songs of this session heard well, newest first; never a skip, a guest's song or one still waiting", () => {
+    const queue = ["a", "b", "c", "d", "e"].map((id) => song(id, id));
+    queue[2] = { ...queue[2], jamGuest: { id: "x", name: "Ana" } };
+    const heard = (trackId: string, seconds: number, skipped = false): HistoryEntry => ({ trackId, at: 1, seconds, skipped });
+    const history = [heard("e", 200), heard("d", 20, true), heard("c", 200), heard("b", 130), heard("a", 190), heard("z", 200)];
+    expect(goingWell(queue, queue[3], history).map((t) => t.id)).toEqual(["b", "a"]);
+  });
+  it("a block does not open with the artist that closes the queue", () => {
+    const last = song("z", "Z", "Miranda!");
+    expect(spread([song("a", "A", "Miranda!"), song("b", "B", "Soda")], 2, 2, last).map((t) => t.id)).toEqual(["b", "a"]);
+  });
 });

@@ -54,6 +54,37 @@ class AudioResolutionTest {
         assertEquals("a link expiring in 15 minutes is resolved again", 3, extractor.get())
     }
 
+    private fun link(signature: String, itag: Int = 140, size: Int = 3754601) =
+        "https://rr1---sn.googlevideo.com/videoplayback?itag=$itag&clen=$size&sig=$signature"
+
+    @Test fun aRefusedLinkIsRenewedOnlyWithTheSameFile() {
+        var offered = listOf(link("old"), link("old", 251, 99))
+        NativeNetwork.extractorResolver = { extractor.incrementAndGet(); YouTubeMusicResolver.Audio(200, "", offered.map { PlaybackSource(it) }) }
+        NativeNetwork.resolveAudio("aaaaaaaaaaa")
+        assertEquals("a link in good health is used as it is", link("old"), NativeNetwork.links.current(link("old")))
+        offered = listOf(link("new", 251, 99), link("new"))
+        assertEquals(link("new"), NativeNetwork.links.renew(link("old")))
+        assertEquals(link("new"), NativeNetwork.links.current(link("old")))
+        assertNull("not twice in a row", NativeNetwork.links.renew(link("old")))
+        now += 4_000
+        offered = listOf(link("other", 140, 1234))
+        assertNull("another file would not match what already sounded", NativeNetwork.links.renew(link("old")))
+        assertNull("an unknown link", NativeNetwork.links.renew(link("stranger")))
+        assertEquals(3, extractor.get())
+    }
+
+    @Test fun eachRefusalSaysWhatToDoNext() {
+        fun code(failure: Exception): String {
+            NativeNetwork.extractorResolver = { throw failure }
+            return (runCatching { NativeNetwork.resolveAudio("aaaaaaaaaaa") }.exceptionOrNull() as ProviderFailure).code
+        }
+        assertEquals("AUDIO_BLOCKED", code(org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException("This video is not available")))
+        assertEquals("AUDIO_BLOCKED", code(org.schabi.newpipe.extractor.exceptions.PrivateContentException("private")))
+        assertEquals("AUDIO_RATE_LIMIT", code(org.schabi.newpipe.extractor.exceptions.ReCaptchaException("429", "https://www.youtube.com")))
+        assertEquals("AUDIO_UNAVAILABLE", code(IllegalStateException("parse")))
+        assertEquals("AUDIO_NETWORK", code(java.net.UnknownHostException("youtube")))
+    }
+
     @Test fun aTapJoinsTheResolutionAlreadyRunning() {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)

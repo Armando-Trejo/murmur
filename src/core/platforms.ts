@@ -89,7 +89,7 @@ export async function onSpotify(track: QueueItem): Promise<QueueItem | undefined
   // If Spotify's player fails, the song it came from is the way back.
   rememberTwin(twin.id, { videoId: track.videoId, title: track.title, artist: track.artist, duration: track.duration, artworkUrl: track.artworkUrl });
   const { queueId, smart, continuation, pickedBy, firstTime, moodKey, moodAsked } = track;
-  return { ...twin, artworkUrl: twin.artworkUrl || track.artworkUrl, queueId, smart, continuation, pickedBy, firstTime, moodKey, moodAsked };
+  return { ...twin, artworkUrl: twin.artworkUrl || track.artworkUrl, saved: track.saved, queueId, smart, continuation, pickedBy, firstTime, moodKey, moodAsked };
 }
 
 /**

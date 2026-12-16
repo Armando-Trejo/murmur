@@ -200,6 +200,8 @@ async function gather(seed: QueueItem, other: QueueItem | undefined, taste: Tast
  */
 export async function curate(seed: QueueItem, options: {
   count: number; used: Set<string>; other?: QueueItem; habits?: QueueItem[]; history?: HistoryEntry[]; library?: Map<string, QueueItem>;
+  /** What was suggested lately and waits its turn; the stored record when not given. */
+  suggested?: Map<string, number>;
 }): Promise<QueueItem[]> {
   if (!isNative || options.count <= 0) return [];
   const now = Date.now();
@@ -218,7 +220,7 @@ export async function curate(seed: QueueItem, options: {
   }
   const candidates = await gather(seed, options.other, taste);
   for (const track of options.habits ?? []) candidates.push({ track, bucket: "habit", close: 0.9 });
-  const ranked = rank(candidates, { seed, taste, heardAt, skips, suggested: suggestedLately(now), used: options.used, now });
+  const ranked = rank(candidates, { seed, taste, heardAt, skips, suggested: options.suggested ?? suggestedLately(now), used: options.used, now });
   return compose(ranked, options.count, artistKey(seed.artist))
     // The closest ones open, but the order is never the same twice.
     .map((c) => ({ c, r: (1 - c.close) + Math.random() * 0.8 })).sort((a, b) => a.r - b.r)

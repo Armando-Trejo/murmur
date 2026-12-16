@@ -6,6 +6,7 @@ import { creditedArtists } from "../components/ArtistProfile";
 import { songKey } from "./blendMixes";
 import { pickDiscoveries, tasteProfile } from "./autoMixes";
 import { continuationPicks } from "./continuation";
+import { rememberSuggested } from "./curator";
 import { longForm, vibeFromCatalogue } from "./VoiceCommandRouter";
 import type { HistoryEntry, QueueItem } from "./types";
 
@@ -450,7 +451,9 @@ async function discover(profile: MomentProfile, yours: QueueItem[], count: numbe
     return continuationPicks(queue, seed, Math.max(count, 10), async () => []).catch(() => [] as QueueItem[]);
   }));
   const scored = rankDiscoveries(lists, { exclude, known: profile.known, disliked: profile.disliked, random });
-  return pickDiscoveries(scored, count, 2, exclude);
+  const chosen = pickDiscoveries(scored, count, 2, exclude);
+  rememberSuggested(chosen);
+  return chosen;
 }
 
 /** A mix song is a normal song of the list: not an "Aleatorio mágico" or continuation addition. */

@@ -5,6 +5,7 @@ import type { QueueItem } from "./types";
 import { parseFanUpload, unknownArtist } from "./FanUploadParser";
 import { getLyrics, spotifyTrack } from "./DiscoveryEngine";
 import { songKey } from "./blendMixes";
+import { correctedSearch, rankSearch } from "./jamSearch";
 import { shareLinks } from "./share";
 import { readSongLink, songFromLink } from "./songLink";
 
@@ -13,12 +14,13 @@ import { readSongLink, songFromLink } from "./songLink";
  * links, add and order songs in this phone's queue, read the lyrics and keep the song for themselves. Their songs carry `jamGuest`, so they never teach the owner's taste
  * unless the owner saves or likes them (DiscoveryEngine.recordListening, tasteGuard).
  */
-/** `dj`: the owner let this guest pause, skip and put songs first. */
+/** `dj`: the owner let this guest pause, skip, put songs first and play one right away. */
 export interface JamGuest { id: string; name: string; added: number; lastSeen: number; dj?: boolean }
 export interface JamSession { url: string; localUrl?: string; online: boolean; startedAt: number; guests: JamGuest[] }
 
 const VIDEO = /^[A-Za-z0-9_-]{11}$/;
 const MAX_ADDS = 25; // per guest, every 10 minutes
+const MAX_DJ_ADDS = 80;
 const clean = (text: unknown, max = 200) => (typeof text === "string" ? text.replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, max) : "");
 
 let session: JamSession | undefined;
@@ -79,6 +81,8 @@ function snapshot() {
     current: current ? shown(current) : null,
     upcoming: state.queue.slice(state.index + 1, state.index + 51).map(shown),
     guests: session?.guests.length ?? 0,
+    // A DJ's tap plays the song: the page only offers it when the app knows how.
+    play: 1,
     djs: session?.guests.filter((g) => g.dj).map((g) => g.id) ?? [],
     at: Date.now(),
   };
@@ -123,20 +127,6 @@ function offer(tracks: QueueItem[]) {
   });
 }
 
-/** One of each in turn, without repeating a song that is in two places. */
-export function mixResults(lists: QueueItem[][], limit = 24): QueueItem[] {
-  const out: QueueItem[] = [];
-  const keys = new Set<string>();
-  for (let i = 0; i < Math.max(0, ...lists.map((l) => l.length)); i++)
-    for (const list of lists) {
-      const t = list[i];
-      if (!t || out.length >= limit || keys.has(t.id) || keys.has(songKey(t))) continue;
-      keys.add(t.id); keys.add(songKey(t));
-      out.push(t);
-    }
-  return out;
-}
-
 async function search(query: string): Promise<{ results: ReturnType<typeof offer>; link?: boolean; error?: string }> {
   const link = readSongLink(query);
   if (link) {
@@ -149,21 +139,25 @@ async function search(query: string): Promise<{ results: ReturnType<typeof offer
   const q = clean(query, 120);
   if (q.length < 2) return { results: [] };
   // YouTube's videos understand vague requests ("intro 2 de naruto"); Spotify and YouTube Music bring
-  // the clean recordings. All three take turns.
-  const [videos, spotify, songs] = await Promise.all([
+  // the clean recordings. `rankSearch` puts what was asked for first.
+  const onSpotify = (text: string) => Auth.spotifyRequest({ path: "/search?type=track&limit=10&q=" + encodeURIComponent(text) })
+    .then((r) => ((r.data?.tracks?.items ?? []) as { id?: string }[]).filter((t) => t?.id).map(spotifyTrack)).catch(() => [] as QueueItem[]);
+  const [videos, spotify, music] = await Promise.all([
     Audio.searchYouTube({ query: q }).then((r) => r.tracks).catch(() => [] as QueueItem[]),
-    Auth.spotifyRequest({ path: "/search?type=track&limit=10&q=" + encodeURIComponent(q) })
-      .then((r) => ((r.data?.tracks?.items ?? []) as { id?: string }[]).filter((t) => t?.id).map(spotifyTrack)).catch(() => [] as QueueItem[]),
+    onSpotify(q),
     Auth.youtubeSongs({ query: q }).then((r) => r.songs).catch(() => []),
   ]);
-  return { results: offer(mixResults([
-    videos.filter((t) => VIDEO.test(t.videoId ?? "") && (!t.duration || t.duration <= 900)).slice(0, 4).map(tidy),
-    spotify,
-    songs.filter((s) => VIDEO.test(s.videoId)).map((s): QueueItem => ({
-      id: "yt:" + s.videoId, videoId: s.videoId, source: "youtube", title: s.title, artist: s.artist, album: s.album,
-      duration: s.duration, artworkUrl: s.artworkUrl, tags: [],
-    })),
-  ])) };
+  const songs = music.filter((s) => VIDEO.test(s.videoId)).map((s): QueueItem => ({
+    id: "yt:" + s.videoId, videoId: s.videoId, source: "youtube", title: s.title, artist: s.artist, album: s.album,
+    duration: s.duration, artworkUrl: s.artworkUrl, tags: [],
+  }));
+  // A misspelt name can leave the song itself out of Spotify: ask again, written properly.
+  const again = spotify.length ? correctedSearch(q, spotify, songs) : undefined;
+  const better = again ? await Promise.race([onSpotify(again), new Promise<QueueItem[]>((done) => setTimeout(() => done([]), 2500))]) : [];
+  return { results: offer(rankSearch(q, {
+    videos: videos.filter((t) => VIDEO.test(t.videoId ?? "") && (!t.duration || t.duration <= 900)),
+    spotify: [...better, ...spotify], songs,
+  })) };
 }
 
 /** Lyrics and links of a song, looked up once however many guests ask. */
@@ -182,10 +176,12 @@ const queued = (queueId: string) => {
   return queueId ? queue.find((t) => t.queueId === queueId) : queue[index];
 };
 
+/** A tap that reaches the app later than this (the phone was asleep) no longer cuts the music. */
+const PLAY_WITHIN = 15_000;
 const NOT_DJ = "Solo los DJ de la JAM pueden hacer esto. Pídele al anfitrión que te haga DJ.";
 const isDj = (id: string) => !!session?.guests.find((g) => g.id === id)?.dj;
 
-/** The owner turns a guest into a DJ (pause, skip, put songs first) or back. */
+/** The owner turns a guest into a DJ (pause, skip, put songs first, play one now) or back. */
 export function setGuestDj(id: string, dj: boolean) {
   if (!session) return;
   session = { ...session, guests: session.guests.map((g) => (g.id === id ? { ...g, dj } : g)) };
@@ -222,22 +218,41 @@ async function handle(request: JamRequest): Promise<{ status: number; body: unkn
       if (!song) return { status: 400, body: { error: "Busca esa canción otra vez y añádela." } };
       const now = Date.now();
       const recent = (adds.get(guest.id) ?? []).filter((at) => now - at < 10 * 60_000);
-      if (recent.length >= MAX_ADDS) return { status: 429, body: { error: "Ya añadiste muchas canciones. Espera unos minutos." } };
+      const dj = isDj(guest.id);
+      if (recent.length >= (dj ? MAX_DJ_ADDS : MAX_ADDS)) return { status: 429, body: { error: "Ya añadiste muchas canciones. Espera unos minutos." } };
       const state = player.getSnapshot();
-      if (state.queue.slice(state.index).some((t) => t.id === song.id || songKey(t) === songKey(song))) return { status: 200, body: { ok: true, already: true } };
+      const wanted = body.play === true;
+      if (wanted && !dj) return { status: 403, body: { error: NOT_DJ } };
+      // Held back while the phone slept: the moment passed, so it waits its turn as the next song.
+      const play = wanted && now - request.at < PLAY_WITHIN;
+      const waiting = state.queue.slice(state.index).find((t) => t.id === song.id || songKey(t) === songKey(song));
+      if (waiting) {
+        if (play) { player.playNow(waiting.queueId!); publish(true); return { status: 200, body: { ok: true, playing: true } }; }
+        return { status: 200, body: { ok: true, already: true } };
+      }
       adds.set(guest.id, [...recent, now]);
       const track: QueueItem = { ...song, tags: [], jamGuest: guest };
-      // A DJ can put it first: right after the song that is playing, before everything else.
-      if (!state.queue.length) await player.playList([{ ...track }]);
-      else if (body.next === true && isDj(guest.id)) {
+      // A DJ can put it first, right after the song that is playing, or play it this very moment.
+      if (!state.queue.length) void player.playList([{ ...track }]);
+      else if (dj && (wanted || body.next === true)) {
+        const queueId = crypto.randomUUID();
         const queue = [...state.queue];
-        queue.splice(state.index + 1, 0, { ...track, queueId: crypto.randomUUID(), userQueued: true });
+        queue.splice(state.index + 1, 0, { ...track, queueId, userQueued: true });
         player.reorder(queue);
+        if (play) player.playNow(queueId);
       } else player.enqueue(track);
       if (session) session = { ...session, guests: session.guests.map((g) => (g.id === guest.id ? { ...g, added: g.added + 1 } : g)) };
       changed();
       publish(true);
-      return { status: 200, body: { ok: true } };
+      return { status: 200, body: { ok: true, ...(play ? { playing: true } : {}) } };
+    }
+    case "play": {
+      if (!isDj(guest.id)) return { status: 403, body: { error: NOT_DJ } };
+      if (Date.now() - request.at >= PLAY_WITHIN) return { status: 409, body: { error: "El teléfono tardó en responder. Tócala otra vez." } };
+      const queueId = clean(body.queueId, 60);
+      if (!queueId || !player.playNow(queueId)) return { status: 400, body: { error: "Esa canción ya no está en la cola." } };
+      publish(true);
+      return { status: 200, body: { ok: true, playing: true } };
     }
     case "move": {
       const queueId = clean(body.queueId, 60);

@@ -65,6 +65,13 @@ class HybridMediaService : MediaLibraryService() {
         const val MEASURE_SAMPLES = 250
         /** Music level under the presenter's voice: a dip you still hear (about -9 dB), not a mute. */
         const val TALK_GAIN = 0.35f
+        /** Spotify needs about this long from the order to the sound: asked for before the song ends. */
+        const val SPOTIFY_LEAD_MS = 1_600L
+        /** The previous song never outlasts this while Spotify opens the next one. */
+        const val CARRY_LIMIT_MS = 8_000L
+        /** A dropped connection is waited for this long before MURMUR asks for help. */
+        private const val LEAVING_WEB_MS = 6_000L
+        const val NETWORK_WAIT_MS = 600_000L
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val handler = Handler(Looper.getMainLooper())
@@ -222,17 +229,68 @@ class HybridMediaService : MediaLibraryService() {
         volumeFade?.cancel()
         sourceEpoch++
         val previousEngine = if (spotifyActive && selectedWeb != web) spotifyIntegrated else null
-        pausePlayback()
+        // What sounds now goes on until Spotify has the new song: stopping it first left one to three
+        // seconds of silence at every change. The web player swaps its own song by itself.
+        val carryYouTube = !spotifyActive && primaryPlayer.isPlaying
+        if (carryYouTube || (spotifyActive && web && selectedWeb)) settleForSpotify() else pausePlayback()
+        clearChain()
         previousEngine?.deactivate()
         selectedWeb=web;spotifyActive=true;track=data;sessionPlayer(spotifyIntegrated)
+        if (carryYouTube) carryUntilSpotify()
         spotifyIntegrated.load(data)
         updateMediaButtons()
     }
+    /** Everything [pausePlayback] clears, except the sound itself. */
+    private fun settleForSpotify() {
+        recoveryPositionMs = null
+        selectionPending = null
+        preparing?.cancel()
+        pendingTrack = null
+        cancelOverlap()
+        secondaryPlayer.pause()
+        secondaryPlayer.seekTo(0)
+        secondaryPlayer.volume = 0f
+    }
+    /** The YouTube song still sounding while Spotify opens the next one. */
+    private var carry: Job? = null
+    val carrying get() = carry != null
+    private fun carryUntilSpotify() {
+        // Spotify's player asks for the audio focus when it starts: this song must not stop because of it.
+        primaryPlayer.setAudioAttributes(audioAttributes(), false)
+        val started = android.os.SystemClock.elapsedRealtime()
+        carry?.cancel()
+        carry = scope.launch {
+            while (primaryPlayer.isPlaying && spotifyIntegrated.loading && !spotifyIntegrated.playing &&
+                android.os.SystemClock.elapsedRealtime() - started < CARRY_LIMIT_MS) delay(40)
+            // Spotify says "playing" a moment before it is heard: the old song leaves softly under it.
+            val from = primaryPlayer.volume
+            val fading = android.os.SystemClock.elapsedRealtime()
+            while (primaryPlayer.isPlaying && spotifyIntegrated.playing) {
+                val p = (android.os.SystemClock.elapsedRealtime() - fading) / 900f
+                if (p >= 1f) break
+                primaryPlayer.volume = from * (1 - p) * (1 - p)
+                delay(30)
+            }
+            carry = null
+            closeCarry()
+        }
+    }
+    private fun closeCarry() {
+        primaryPlayer.pause()
+        primaryPlayer.volume = baseGain()
+        primaryPlayer.setAudioAttributes(audioAttributes(), true)
+    }
+    private fun endCarry() {
+        val running = carry ?: return
+        carry = null
+        running.cancel()
+        closeCarry()
+    }
     fun integratedState()=spotifyIntegrated.webState()
-    fun pauseIntegrated()=spotifyIntegrated.pauseIntegrated()
+    fun pauseIntegrated() { endCarry(); spotifyIntegrated.pauseIntegrated() }
     fun resumeIntegrated() {check(spotifyIntegrated.resumeIntegrated()) { "Vuelve a cargar la canción de Spotify integrado." }}
     fun seekIntegrated(ms:Long)=spotifyIntegrated.seekIntegrated(ms)
-    fun shutdownIntegrated(clearCache:Boolean=false):Job {sourceEpoch++;spotifyActive=false;sessionPlayer(primaryPlayer);return scope.launch{if(integratedDelegate.isInitialized())nativeIntegrated.shutdown(clearCache).join();if(webDelegate.isInitialized())webIntegrated.shutdown().join();if(clearCache)withContext(Dispatchers.IO){com.personal.murmur.spotify.SpotifyEngineAuthorization.clearRuntimeFiles(this@HybridMediaService)}}}
+    fun shutdownIntegrated(clearCache:Boolean=false):Job {endCarry();sourceEpoch++;spotifyActive=false;sessionPlayer(primaryPlayer);return scope.launch{if(integratedDelegate.isInitialized())nativeIntegrated.shutdown(clearCache).join();if(webDelegate.isInitialized())webIntegrated.shutdown().join();if(clearCache)withContext(Dispatchers.IO){com.personal.murmur.spotify.SpotifyEngineAuthorization.clearRuntimeFiles(this@HybridMediaService)}}}
     /** The car refreshes its lists after the app wrote a new library copy. */
     fun libraryChanged(){val current=session?:return;listOf(AutoLibrary.ROOT,"folder:foryou","folder:playlists","folder:albums").forEach{current.notifyChildrenChanged(it,Int.MAX_VALUE,null)}}
     @Volatile private var autoStarting=false
@@ -345,7 +403,7 @@ class HybridMediaService : MediaLibraryService() {
         val factory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink = VisualClockSink(DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(meter)).build(), meter.tap)
         }
-        val http = OkHttpDataSource.Factory(NativeNetwork.client)
+        val http = OkHttpDataSource.Factory(NativeNetwork.mediaClient)
             .setDefaultRequestProperties(mapOf("User-Agent" to NativeNetwork.USER_AGENT,"Referer" to "https://www.youtube.com/"))
         val upstream = AudioRangeDataSource.Factory(DefaultDataSource.Factory(this, http))
         val cached = androidx.media3.datasource.cache.CacheDataSource.Factory()
@@ -354,10 +412,12 @@ class HybridMediaService : MediaLibraryService() {
             .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val sources = DefaultMediaSourceFactory(MediaCache.RoutingFactory(cached, upstream))
         val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(this).apply { setParameters(buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO,true)) }
-        // 20–60 s of audio: the radio wakes in fewer, longer bursts (battery) and rides out weak signal.
+        // 45–90 s of audio: with 20 s left before asking for more, one connection that hung (20 s to
+        // connect, 35 s to answer) emptied the buffer and the music stopped. Now it always has time to
+        // fail, retry and go on unheard, and the radio still rests between bursts.
         // 700 ms to start keeps a tap feeling immediate; 2 s after a stall avoids stutter loops.
         val load = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(20_000, 60_000, 700, 2_000)
+            .setBufferDurationsMs(45_000, 90_000, 700, 2_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         return ExoPlayer.Builder(this, factory).setLoadControl(load).setLooper(Looper.getMainLooper()).setMediaSourceFactory(sources).setTrackSelector(selector).build().apply {
@@ -424,16 +484,19 @@ class HybridMediaService : MediaLibraryService() {
     }
     private val headset = Runnable { if (presses >= 2) { VoiceTriggerManager.launch(this, "headset") } else if(spotifyActive){if(spotifyIntegrated.playing)spotifyIntegrated.pauseIntegrated()else spotifyIntegrated.resumeIntegrated()}else if (primaryPlayer.isPlaying) primaryPlayer.pause() else primaryPlayer.play(); presses = 0 }
     private val listener = object : Player.Listener {
-        override fun onIsPlayingChanged(isPlaying: Boolean) { if(!spotifyActive) playingAnyThread = isPlaying; if(spotifyActive)return; if (!isPlaying && fade != null && !primaryPlayer.playWhenReady) pausePlayback(); NativeEvents.emit("onPlaybackStateChanged", JSObject().put("trackId",track?.optString("id")).put("queueId",track?.optString("queueId")).put("playing", isPlaying).put("loading", youtubeLoading)); MurmurWidget.sync(this@HybridMediaService)
+        override fun onIsPlayingChanged(isPlaying: Boolean) { if(!spotifyActive) playingAnyThread = isPlaying; if(spotifyActive)return; if (!isPlaying && fade != null && !primaryPlayer.playWhenReady) pausePlayback(); NativeEvents.emit("onPlaybackStateChanged", JSObject().put("trackId",track?.optString("id")).put("queueId",track?.optString("queueId")).put("playing", isPlaying).put("loading", youtubeLoading).put("waiting", waitingNetwork)); MurmurWidget.sync(this@HybridMediaService)
             // Presenter (off by default): names a song once, when it actually starts sounding.
             if (isPlaying) SpokenReplies.announce(this@HybridMediaService, track) }
         override fun onPlaybackStateChanged(state: Int) {
             if(spotifyActive)return
-            NativeEvents.emit("onPlaybackStateChanged", JSObject().put("trackId",track?.optString("id")).put("queueId",track?.optString("queueId")).put("playing", primaryPlayer.isPlaying).put("loading", youtubeLoading))
+            NativeEvents.emit("onPlaybackStateChanged", JSObject().put("trackId",track?.optString("id")).put("queueId",track?.optString("queueId")).put("playing", primaryPlayer.isPlaying).put("loading", youtubeLoading).put("waiting", waitingNetwork))
             if (state == Player.STATE_ENDED && primaryPlayer.playWhenReady && fade == null && selectionPending == null) advanceAfterEnd()
         }
         override fun onPlayerError(error: PlaybackException) {
             if (spotifyActive || selectionPending != null || recoveryPositionMs != null) return
+            // A paused song whose connection broke stays paused: recovering it here made it sound by
+            // itself. The next press of play prepares it again (see onPlayWhenReadyChanged).
+            if (!primaryPlayer.playWhenReady) return
             val request = PlaybackRequests.snapshot()
             val failed = track ?: return
             val identity = entryIdentity(failed)
@@ -469,9 +532,16 @@ class HybridMediaService : MediaLibraryService() {
                     if (failure is CancellationException || ticket != sourceEpoch ||
                         !PlaybackRequests.isCurrent(request) || identity != entryIdentity(track)) return@launch
                     val detail = failure as? ProviderFailure
+                    if (detail?.code == "AUDIO_NETWORK") { waitForNetwork(data, recoveryPositionMs ?: position, request, false); return@launch }
                     emitYouTubeError(data, detail?.code ?: "AUDIO_UNAVAILABLE",
                         detail?.message ?: "No se pudo recuperar el audio. Pulsa Reintentar o elige otra versión.")
                 } }
+                return
+            }
+            val refused = http in AudioRangeDataSource.REFUSED
+            if ((networkFailure || refused || http in 500..599) && primaryPlayer.playWhenReady &&
+                data.optString("videoId").matches(Regex("[A-Za-z0-9_-]{11}"))) {
+                waitForNetwork(data, position, request, refused)
                 return
             }
             val missing = error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
@@ -492,10 +562,118 @@ class HybridMediaService : MediaLibraryService() {
                 else -> "AUDIO_PLAYBACK_FAILED"
             }, message)
         }
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (spotifyActive) return
+            if (playWhenReady) {
+                if (primaryPlayer.playbackState == Player.STATE_IDLE && primaryPlayer.playerError != null && recoveryPositionMs == null) primaryPlayer.prepare()
+                return
+            }
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS && takeFocusBack()) return
+            // Paused from the notification, the headset or a call while the song was being recovered.
+            val position = recoveryPositionMs ?: return
+            recoveryPositionMs = null
+            sourceEpoch++
+            primaryPlayer.seekTo(position)
+            NativeEvents.emit("onPlaybackStateChanged", JSObject().put("trackId", track?.optString("id"))
+                .put("queueId", track?.optString("queueId")).put("playing", false).put("loading", false))
+        }
         override fun onAudioSessionIdChanged(audioSessionId: Int) { configureEnhancer(primaryPlayer, track) }
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (spotifyActive || primaryPlayer.currentMediaItemIndex == 0) return
             chainedTrack?.let { adoptChained(it) }
+        }
+    }
+    /** Until when a late Spotify web player may still ask for the sound it no longer has to play. */
+    private var leavingWebUntil = 0L
+    private fun leaveSpotify() {
+        spotifyIntegrated.deactivate()
+        spotifyActive = false
+        leavingWebUntil = if (selectedWeb) android.os.SystemClock.elapsedRealtime() + LEAVING_WEB_MS else 0L
+    }
+    /**
+     * Picking a YouTube song while a Spotify one was still starting: its web player asked for the audio
+     * focus a moment later and Android paused the song just picked. That is MURMUR against itself, not
+     * another app or a call, so the song goes on.
+     */
+    private fun takeFocusBack(): Boolean {
+        if (android.os.SystemClock.elapsedRealtime() >= leavingWebUntil) return false
+        if (getSystemService(android.media.AudioManager::class.java).mode != android.media.AudioManager.MODE_NORMAL) return false
+        val request = PlaybackRequests.snapshot()
+        val ticket = sourceEpoch
+        handler.post {
+            if (ticket == sourceEpoch && !spotifyActive && PlaybackRequests.isCurrent(request) && recoveryPositionMs == null) primaryPlayer.play()
+        }
+        return true
+    }
+    private var waitingEpoch = -1L
+    /** The song stopped because the connection dropped; MURMUR goes on with it by itself. */
+    val waitingNetwork get() = recoveryPositionMs != null && waitingEpoch == sourceEpoch
+    /** Recoveries in a row that did not get the song going again. */
+    private var networkRounds = 0
+    private var networkRoundAt = ""
+    /**
+     * The signal dropped for longer than the buffer: instead of stopping with an error, the song waits
+     * and goes on at the same second when the connection is back. A pause, another song or ten minutes
+     * end the wait.
+     *
+     * [refused]: the connection is fine but YouTube turns the links down for a moment. A few more tries,
+     * each with another format first, and then another version of the song or the next one: a JAM or a
+     * phone in a pocket has nobody to press «Reintentar».
+     */
+    private fun waitForNetwork(data: JSONObject, position: Long, request: Long, refused: Boolean) {
+        val identity = entryIdentity(data)
+        val mark = "$identity:${position / 5_000}"
+        networkRounds = if (networkRoundAt == mark) networkRounds + 1 else 0
+        networkRoundAt = mark
+        recoveryPositionMs = position
+        waitingEpoch = if (refused) -1L else sourceEpoch
+        val ticket = sourceEpoch
+        val current = { ticket == sourceEpoch && PlaybackRequests.isCurrent(request) && identity == entryIdentity(track) }
+        val message = "Se interrumpió la conexión de audio. Revisa tu red y pulsa Reintentar."
+        if (refused && networkRounds > 3) {
+            emitYouTubeError(data, "AUDIO_UNAVAILABLE", "YouTube no pudo abrir esta versión. Reintenta o elige otra versión.")
+            return
+        }
+        if (networkRounds > 8) { emitYouTubeError(data, "AUDIO_NETWORK", message); return }
+        NativeEvents.emit("onPlaybackStateChanged", JSObject().put("trackId", data.optString("id"))
+            .put("queueId", data.optString("queueId")).put("playing", false).put("loading", true).put("waiting", !refused))
+        scope.launch {
+            // With nothing playing the player lets the phone sleep, and a sleeping phone would never resume.
+            val awake = runCatching { getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "murmur:network").apply { acquire(NETWORK_WAIT_MS) } }.getOrNull()
+            try {
+                val started = android.os.SystemClock.elapsedRealtime()
+                var pause = minOf(1_000L shl networkRounds.coerceAtMost(4), 15_000L)
+                var told = refused
+                while (true) {
+                    delay(pause)
+                    if (!current()) return@launch
+                    val waited = android.os.SystemClock.elapsedRealtime() - started
+                    if (waited >= NETWORK_WAIT_MS) { emitYouTubeError(data, "AUDIO_NETWORK", message); return@launch }
+                    if (!told && waited >= 4_000) {
+                        told = true
+                        NativeEvents.emit("onPlaybackNotice", JSObject().put("message", "Se fue la señal. La canción sigue donde iba en cuanto vuelva."))
+                    }
+                    if (!NetworkState.online(this@HybridMediaService)) { pause = 1_000; continue }
+                    try {
+                        val replacement = withContext(Dispatchers.IO) { NativeNetwork.resolveAudio(data.getString("videoId"), forceRefresh = true) }
+                        if (!current()) return@launch
+                        val turn = if (refused) (networkRounds + 1) % replacement.sources.size.coerceAtLeast(1) else 0
+                        playSources(replacement.sources.drop(turn) + replacement.sources.take(turn), data, recovery = true, startPosition = recoveryPositionMs ?: position)
+                        return@launch
+                    } catch (failure: Exception) {
+                        if (failure is CancellationException) throw failure
+                        if (!current()) return@launch
+                        val detail = failure as? ProviderFailure
+                        if (detail?.code != "AUDIO_NETWORK") {
+                            emitYouTubeError(data, detail?.code ?: "AUDIO_UNAVAILABLE",
+                                detail?.message ?: "No se pudo recuperar el audio. Pulsa Reintentar o elige otra versión.")
+                            return@launch
+                        }
+                        pause = (pause * 2).coerceAtMost(15_000)
+                    }
+                }
+            } finally { runCatching { if (awake?.isHeld == true) awake.release() } }
         }
     }
     private fun emitYouTubeError(data: JSONObject, code: String, message: String) {
@@ -549,9 +727,10 @@ class HybridMediaService : MediaLibraryService() {
     fun playSources(sources: List<PlaybackSource>, data: JSONObject, recovery:Boolean=false,rememberTrack:Boolean=true,startPosition:Long=0) {
         if(!recovery&&rememberTrack)remember(data)
         volumeFade?.cancel()
+        endCarry()
         sourceEpoch++
         if(!recovery)refreshedSource=false
-        if(spotifyActive){spotifyIntegrated.deactivate();spotifyActive=false;sessionPlayer(primaryPlayer)}
+        if(spotifyActive){leaveSpotify();sessionPlayer(primaryPlayer)}
         val first = sources.firstOrNull() ?: error("No hay un formato de audio reproducible")
         recoveryPositionMs = null
         fade?.cancel(); fade = null; preparing?.cancel(); secondaryPlayer.stop(); secondaryPlayer.clearMediaItems(); nextTrack = null; pendingTrack = null; chainedTrack = null
@@ -690,6 +869,7 @@ class HybridMediaService : MediaLibraryService() {
     }
 
     fun pausePlayback() {
+        endCarry()
         sourceEpoch++
         recoveryPositionMs = null
         selectionPending = null
@@ -779,11 +959,9 @@ class HybridMediaService : MediaLibraryService() {
     }
 
     private fun promotePrepared(target: JSONObject, announce: Boolean) {
+        endCarry()
         val outgoing = primaryPlayer
-        if (spotifyActive) {
-            spotifyIntegrated.deactivate()
-            spotifyActive = false
-        }
+        if (spotifyActive) leaveSpotify()
         outgoing.removeListener(listener)
         chainedTrack = null
         // stop() keeps playWhenReady; clear it so the next preload on this player stays silent and parked.
@@ -913,6 +1091,7 @@ class HybridMediaService : MediaLibraryService() {
     }
     /** Hands over a few hundred milliseconds early so the next track starts with no audible gap. */
     private fun watchTail(duration: Long, remaining: Long, now: Long) {
+        leadIntoSpotify(duration, remaining)
         if (spotifyActive || !primaryPlayer.isPlaying || fade != null || duration <= 0 || nextTrack == null ||
             sleepAtTrackEnd || volumeFade?.isActive == true) { quietSince = 0; return }
         val identity = entryIdentity(track)
@@ -932,6 +1111,25 @@ class HybridMediaService : MediaLibraryService() {
             quietSince = 0
             startOverlap(if (mode == "off") 450 else minOf(if (mode == "dj") 10_000L else 5_000L, remaining.coerceAtLeast(800)), force = true)
         }
+    }
+    /**
+     * Spotify's player starts a song more than a second after it is asked. With a Spotify song next, it
+     * is asked while this one plays its last seconds, so one meets the other.
+     */
+    private fun leadIntoSpotify(duration: Long, remaining: Long) {
+        val identity = entryIdentity(track)
+        if (spotifyActive || !primaryPlayer.isPlaying || fade != null || selectionPending != null || sleepAtTrackEnd ||
+            volumeFade?.isActive == true || duration < 30_000 || remaining !in 1..SPOTIFY_LEAD_MS + 600 || tailIdentity == identity) return
+        val next = upcoming.firstOrNull()?.takeIf { it.optString("source") == "spotify" } ?: return
+        tailIdentity = identity
+        // The Spotify app (Connect) cuts in at once: that one waits for the end.
+        if (com.personal.murmur.spotify.SpotifyEngineAuthorization(this).mode() == "connect" || !NetworkState.online(this)) return
+        handler.postDelayed({
+            val left = primaryPlayer.duration - primaryPlayer.currentPosition
+            if (!spotifyActive && primaryPlayer.isPlaying && selectionPending == null && !sleepAtTrackEnd && volumeFade?.isActive != true &&
+                entryIdentity(track) == identity && entryIdentity(upcoming.firstOrNull()) == entryIdentity(next) && left in 1..SPOTIFY_LEAD_MS * 2) advanceNative()
+            else if (entryIdentity(track) == identity) tailIdentity = ""
+        }, (remaining - SPOTIFY_LEAD_MS).coerceAtLeast(0))
     }
     private val connectivity by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
     /** On mobile data a quick skip should not have paid for the next song: wait a few seconds first. */
@@ -993,7 +1191,9 @@ class HybridMediaService : MediaLibraryService() {
     /** A level just learned for the song that plays: eased in over a second, never a jump. */
     private fun applyMeasuredLevel(data: JSONObject) {
         if (entryIdentity(data) != entryIdentity(track)) return
-        configureEnhancer(primaryPlayer, data)
+        // Turning the enhancer on in the middle of a song cuts the sound for an instant on some phones:
+        // a song that needs it starts with it the next time.
+        if (Loudness.boostMb(data.optString("videoId")) == 0 || enhancers[primaryPlayer]?.enabled == true) configureEnhancer(primaryPlayer, data)
         if (fade != null || volumeFade?.isActive == true) return
         val from = primaryPlayer.volume
         scope.launch {

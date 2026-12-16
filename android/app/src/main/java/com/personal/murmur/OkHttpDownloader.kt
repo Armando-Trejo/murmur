@@ -25,6 +25,8 @@ class OkHttpDownloader : Downloader() {
 object NativeNetwork {
     const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36"
     val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS).build()
+    /** The music itself: a connection that hangs (Wi-Fi to mobile data, a lift) is dropped while there is still buffer. */
+    val mediaClient: OkHttpClient = client.newBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
     private var ready = false
     @Synchronized fun init() { if (!ready) { NewPipe.init(OkHttpDownloader()); ready = true } }
     fun extract(videoId: String): StreamInfo {
@@ -86,10 +88,43 @@ object NativeNetwork {
             ?: return true
         return expire * 1000 - now > EXPIRY_MARGIN_MS
     }
+    private fun <V> recent(size: Int) = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, V>(16, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?) = this.size > size
+    })
+    private val owners = recent<String>(400)
+    private val renewals = recent<String>(100)
+    private val renewedAt = recent<Long>(100)
+    private fun keep(videoId: String, audio: YouTubeMusicResolver.Audio) {
+        resolved.put(videoId, audio)
+        audio.sources.forEach { owners[it.uri] = videoId }
+    }
+    private fun parameter(uri: String, name: String) = Regex("[?&]$name=([^&]+)").find(uri)?.groupValues?.get(1)
+    private const val RENEW_EVERY_MS = 3_000L
+    /**
+     * YouTube sometimes refuses a link (403) in the middle of a song. The new one has to be the same
+     * file (format and exact size), or the bytes already buffered would not match what follows.
+     */
+    @get:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    val links: AudioRangeDataSource.Links = object : AudioRangeDataSource.Links {
+        override fun current(uri: String) = renewals[uri] ?: uri
+        override fun renew(uri: String): String? {
+            val videoId = owners[uri] ?: return null
+            val format = parameter(uri, "itag") ?: return null
+            val size = parameter(uri, "clen") ?: return null
+            val now = clock()
+            if (now - (renewedAt[uri] ?: 0L) < RENEW_EVERY_MS) return null
+            renewedAt[uri] = now
+            val audio = resolveUncached(videoId, true)
+            keep(videoId, audio)
+            return audio.sources.firstOrNull { parameter(it.uri, "itag") == format && parameter(it.uri, "clen") == size }
+                ?.uri?.also { renewals[uri] = it }
+        }
+    }
     fun cachedAudio(videoId: String) = resolved.get(videoId)?.takeIf { linkStillValid(it) }
     /** Drops a link that failed to play so the next attempt resolves a fresh one. */
     fun forget(videoId: String) = resolved.remove(videoId)
-    internal fun resetForTests() { resolved.clear(); inflight.clear(); directBlockedUntil = 0 }
+    internal fun resetForTests() { resolved.clear(); inflight.clear(); owners.clear(); renewals.clear(); renewedAt.clear(); directBlockedUntil = 0 }
     internal fun restoreForTests() {
         resetForTests()
         directResolver = YouTubeMusicResolver::resolve
@@ -99,7 +134,7 @@ object NativeNetwork {
     fun resolveAudio(videoId:String,preferNewPipe:Boolean=false,forceRefresh:Boolean=false):YouTubeMusicResolver.Audio {
         if (preferNewPipe || forceRefresh) {
             resolved.remove(videoId)
-            return resolveUncached(videoId, preferNewPipe).also { resolved.put(videoId, it) }
+            return resolveUncached(videoId, preferNewPipe).also { keep(videoId, it) }
         }
         cachedAudio(videoId)?.let { return it }
         resolved.remove(videoId)
@@ -111,7 +146,7 @@ object NativeNetwork {
         }
         try {
             val result = resolveUncached(videoId, false)
-            resolved.put(videoId, result)
+            keep(videoId, result)
             mine.complete(result)
             return result
         } catch (failure: Exception) {
@@ -147,7 +182,11 @@ object NativeNetwork {
             causes.any { it is java.net.UnknownHostException || it is java.net.ConnectException ||
                 it is java.net.SocketTimeoutException || it is java.net.SocketException } || status in 500..599 ->
                 ProviderFailure("AUDIO_NETWORK", status, "youtube", "playback", "No se pudo conectar con YouTube. Revisa tu red y pulsa Reintentar.")
-            status == 429 -> ProviderFailure("AUDIO_RATE_LIMIT", status, "youtube", "playback",
+            // YouTube says this upload does not play here: removed, private, blocked in the country…
+            causes.any { it is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException } ->
+                ProviderFailure("AUDIO_BLOCKED", status, "youtube", "playback", "YouTube no tiene disponible esta versión.")
+            status == 429 || causes.any { it is org.schabi.newpipe.extractor.exceptions.ReCaptchaException ||
+                it is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException } -> ProviderFailure("AUDIO_RATE_LIMIT", status, "youtube", "playback",
                 "YouTube limitó las solicitudes de audio. Espera un momento y reintenta.")
             else -> ProviderFailure("AUDIO_UNAVAILABLE", status, "youtube", "playback",
                 "YouTube no pudo abrir esta versión. Reintenta o elige otra versión.")

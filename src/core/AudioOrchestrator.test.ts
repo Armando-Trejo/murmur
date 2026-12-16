@@ -288,6 +288,26 @@ describe("AudioOrchestrator", () => {
     });
     expect(p.getSnapshot().index).toBe(1);
   });
+  it("goes on at the same second after a pause while the song waited for the signal", async () => {
+    const p = new AudioOrchestrator();
+    const event: Record<string, (e: any) => void> = {};
+    mocks.Audio.addListener.mockImplementation(async (name: string, callback: (e: any) => void) => {
+      event[name] = callback;
+      return { remove: async () => {} };
+    });
+    await p.init();
+    await p.playList([a, b]);
+    const id = { trackId: a.id, queueId: p.current!.queueId };
+    event.onPlaybackProgress({ ...id, positionMs: 120_000, durationMs: 200_000 });
+    event.onPlaybackStateChanged({ ...id, playing: false, loading: true, waiting: true });
+    await p.toggle();
+    expect(mocks.Audio.pause).toHaveBeenCalled();
+    mocks.Audio.extractAndPlay.mockClear();
+    await p.toggle();
+    expect(mocks.Audio.resume).toHaveBeenCalledTimes(1);
+    expect(mocks.Audio.extractAndPlay).not.toHaveBeenCalled();
+    expect(p.getSnapshot()).toMatchObject({ position: 120, playing: true });
+  });
   it("advances immediately through rapid skips without waiting for history writes", async () => {
     const p = new AudioOrchestrator();
     await p.playList([a, b, a]);
@@ -397,6 +417,22 @@ describe("AudioOrchestrator", () => {
     expect(p.getSnapshot().playing).toBe(false);
     await p.toggle();
     expect(p.getSnapshot().playing).toBe(true);
+  });
+  it("waits without a time limit while the engine waits for the signal, and only then", async () => {
+    const p = new AudioOrchestrator();
+    await p.init();
+    await p.playList([a]);
+    const send = (name: string, event: object) =>
+      mocks.Audio.addListener.mock.calls.find(([id]) => id === name)?.[1](event);
+    const queueId = p.current?.queueId;
+    send("onPlaybackStateChanged", { queueId, playing: false, loading: true, waiting: true });
+    await vi.advanceTimersByTimeAsync(95_000);
+    expect(p.getSnapshot()).toMatchObject({ loading: true, error: "" });
+    send("onPlaybackStateChanged", { queueId, playing: true, loading: false, waiting: false });
+    expect(p.getSnapshot()).toMatchObject({ playing: true, loading: false });
+    send("onPlaybackStateChanged", { queueId, playing: false, loading: true });
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect(p.getSnapshot().errorCode).toBe("PLAYBACK_TIMEOUT");
   });
   it("keeps a terminal source error when an earlier buffering request returns", async () => {
     const p = new AudioOrchestrator();

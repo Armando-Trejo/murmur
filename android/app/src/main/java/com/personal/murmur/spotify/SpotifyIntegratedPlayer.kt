@@ -70,7 +70,7 @@ class SpotifyIntegratedPlayer(private val context: Context, private val onNext: 
     var positionMs=0L;private set
     private var error:PlaybackException?=null
     private val deviceId=context.getSharedPreferences("murmur_engine_device",0).let { prefs -> prefs.getString("id",null) ?: java.util.UUID.randomUUID().toString().replace("-","").also { prefs.edit().putString("id",it).apply() } }
-    private fun invalidate() { invalidateState();NativeEvents.emit("onSpotifyEngineState",JSObject().put("playing",playing).put("loading",loading).put("positionMs",positionMs).put("trackId",track?.optString("id")).put("queueId",track?.optString("queueId"))) }
+    private fun invalidate() { invalidateState();NativeEvents.emit("onSpotifyEngineState",JSObject().put("playing",playing).put("loading",loading).put("waiting",loading && !com.personal.murmur.NetworkState.online(context)).put("positionMs",positionMs).put("trackId",track?.optString("id")).put("queueId",track?.optString("queueId"))) }
     override fun getState(): State {
         val item=track
         val available=Player.Commands.Builder().addAll(Player.COMMAND_PLAY_PAUSE,Player.COMMAND_STOP,Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,Player.COMMAND_GET_CURRENT_MEDIA_ITEM,Player.COMMAND_GET_METADATA,Player.COMMAND_GET_TIMELINE,Player.COMMAND_RELEASE).build()

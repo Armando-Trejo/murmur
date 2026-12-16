@@ -31,6 +31,14 @@ class SpotifyWebBackendTest {
         verify(runtime,never()).play(uri,emptyList(),0)
         backend.play();pump();verify(runtime).play(uri,emptyList(),0);verify(runtime,never()).resume()
     }
+    @Test fun playingAgainWhileTheSongIsOnItsWayDoesNotStartItOver()=scenario {backend,runtime,state->
+        state.value=WebSdkState(stage="ready",deviceId="fixture");pump();verify(runtime).play(uri,emptyList(),0)
+        state.value=state.value.copy(busy=true);pump()
+        backend.play();backend.play();pump();verify(runtime,times(1)).play(uri,emptyList(),0)
+        // Nothing started for a good while: asking again is allowed.
+        shadowOf(Looper.getMainLooper()).idleFor(7,java.util.concurrent.TimeUnit.SECONDS)
+        backend.play();pump();verify(runtime,times(2)).play(uri,emptyList(),0)
+    }
     @Test fun resumeBeforeReadyRetainsTheRequestedTrack()=scenario {backend,runtime,state->
         backend.pause();backend.play();pump();verify(runtime,never()).play(uri,emptyList(),0)
         state.value=WebSdkState(stage="ready",deviceId="fixture");pump();verify(runtime).play(uri,emptyList(),0)

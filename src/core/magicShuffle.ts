@@ -24,6 +24,9 @@ export async function magicPicks(queue: QueueItem[], current: QueueItem | undefi
   return picks.slice(0, count);
 }
 
+/** MURMUR's endless queue after the list the listener chose: it stays behind it, never mixed in. */
+export const isTail = (t: QueueItem) => !!t.continuation && !t.userQueued && !t.jamGuest;
+
 /** Intercalates picks after every `every` songs, starting after the first one so the flow stays familiar. */
 export function interleaveMagic(upcoming: QueueItem[], picks: QueueItem[], every = 3) {
   const out: QueueItem[] = [];

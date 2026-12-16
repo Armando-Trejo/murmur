@@ -4,10 +4,15 @@ import { recordListening } from "./DiscoveryEngine";
 import { parseChapters } from "./FanUploadParser";
 import { db } from "./db";
 import { SelectionTimer } from "./PlaybackMetrics";
+import { blockUpload, isBlocked } from "./blockedUploads";
+import { otherSource } from "./otherSource";
+import { prefetchAudio } from "./prefetch";
 import { anotherVersion, bridged, restSpotify, spotifyViaYouTube, youtubeTwin } from "./spotifyBridge";
 import { notePlatform, onSpotify, shareOut } from "./platforms";
-import { interleaveMagic } from "./magicShuffle";
-import { CONTINUE_BATCH, CONTINUE_WHEN_LEFT, continuationPicks, moodPicks } from "./continuation";
+import { interleaveMagic, isTail } from "./magicShuffle";
+import { CONTINUE_BATCH, QUEUE_MIN, QUEUE_REFILL, SUGGESTED_AHEAD, continuationPicks, moodPicks } from "./continuation";
+import { rememberSuggested } from "./curator";
+import { songKey } from "./blendMixes";
 import { moodByKey, nextMood } from "./moods";
 export interface PlayerState {
   queue: QueueItem[];
@@ -28,7 +33,7 @@ export interface PlayerState {
 }
 /** Native errors that mean "this upload will never play here" (not a network hiccup). */
 const SESSION_KEY = "murmur.session";
-const UNPLAYABLE = new Set(["AUDIO_UNAVAILABLE", "YOUTUBE_CONTENT_UNAVAILABLE", "YOUTUBE_PRIVATE_ACCESS_DENIED"]);
+const UNPLAYABLE = new Set(["AUDIO_BLOCKED", "AUDIO_RATE_LIMIT", "AUDIO_UNAVAILABLE", "YOUTUBE_CONTENT_UNAVAILABLE", "YOUTUBE_PRIVATE_ACCESS_DENIED"]);
 export class AudioOrchestrator {
   private state: PlayerState = {
     queue: [],
@@ -69,14 +74,14 @@ export class AudioOrchestrator {
     if (mode === "on") {
       this.update({ shuffleMode: "magic" });
       const generation = this.generation;
-      const upcoming = this.state.queue.slice(this.state.index + 1);
+      const upcoming = this.state.queue.slice(this.state.index + 1).filter((t) => !isTail(t));
       const wanted = Math.min(30, Math.max(3, Math.ceil(upcoming.length / 3)));
       const picks = (await pickMagic(this.state.queue, this.current, wanted).catch(() => []))
         .map((t) => ({ ...t, queueId: crypto.randomUUID(), smart: true }));
       if (this.state.shuffleMode !== "magic") return "";
       if (!picks.length) return "Aleatorio mágico activado: no encontré canciones afines ahora.";
       const live = this.state.queue.slice(this.state.index + 1);
-      const mixed = interleaveMagic(live, picks);
+      const mixed = [...interleaveMagic(live.filter((t) => !isTail(t)), picks), ...live.filter(isTail)];
       this.update({ queue: [...this.state.queue.slice(0, this.state.index + 1), ...mixed] });
       this.syncQueue();
       void generation;
@@ -95,7 +100,7 @@ export class AudioOrchestrator {
   /** True when every song after the current one was added by MURMUR (none chosen by the listener). */
   autoUpcoming() {
     if (!this.current) return false;
-    return this.state.queue.slice(this.state.index + 1).every((t) => t.continuation && !t.userQueued && !t.jamGuest);
+    return this.state.queue.slice(this.state.index + 1).every(isTail);
   }
   /** Replaces MURMUR's songs after the current one with a new selection, never the same songs. */
   async freshSelection(): Promise<number> {
@@ -103,13 +108,17 @@ export class AudioOrchestrator {
     if (!current) return 0;
     const head = this.state.queue.slice(0, this.state.index + 1);
     const previous = this.state.queue.slice(this.state.index + 1);
-    const picks = await continuationPicks(head, current, CONTINUE_BATCH, undefined, previous).catch(() => [] as QueueItem[]);
+    const picks = await continuationPicks(head, current, CONTINUE_BATCH, undefined, previous, this.round++).catch(() => [] as QueueItem[]);
     if (this.current?.queueId !== current.queueId || !picks.length) return 0;
+    // A block that was still being looked for followed the selection this one replaces.
+    this.context++;
     // Songs a guest or the listener queued meanwhile stay.
     const kept = this.state.queue.slice(this.state.index + 1).filter((t) => !t.continuation || t.userQueued || t.jamGuest);
     this.update({ queue: [...this.state.queue.slice(0, this.state.index + 1), ...kept, ...picks.map((t) => ({ ...t, queueId: crypto.randomUUID() }))] });
     this.syncQueue();
     void this.bridgeUpcoming();
+    this.noteSuggested();
+    void this.ensureContinuation();
     return picks.length;
   }
   private listeners = new Set<() => void>();
@@ -123,6 +132,8 @@ export class AudioOrchestrator {
   private twinOnce = "";
   private queueTimer?: ReturnType<typeof setTimeout>;
   private loadingTimer?: ReturnType<typeof setTimeout>;
+  /** The signal dropped and the engine goes on by itself when it is back: no time limit meanwhile. */
+  private waitingNetwork = false;
   private polling = false;
   private seekTimer?: ReturnType<typeof setTimeout>;
   private finishSeek?: () => void;
@@ -165,10 +176,16 @@ export class AudioOrchestrator {
     };
     if (immediate) sync();
     else this.queueTimer = setTimeout(sync, 100);
+    this.noteSuggested();
+    // Songs taken out, or a short list: never fewer than QUEUE_MIN waiting.
+    if (this.ahead < QUEUE_REFILL && !this.continuationTimer) this.scheduleContinuation();
   }
   reshuffle(random = Math.random) {
     const start = this.state.index + 1;
-    const upcoming = this.state.queue.slice(start);
+    // Only what the listener chose: MURMUR's songs stay after it, or they would get into the album.
+    const tail = this.state.queue.slice(start).filter(isTail);
+    const upcoming = this.state.queue.slice(start).filter((t) => !isTail(t));
+    if (!upcoming.length) upcoming.push(...tail.splice(0));
     if (upcoming.length < 2) return;
     const before = upcoming.map((t) => t.queueId || t.id).join("|");
     for (let i = upcoming.length - 1; i > 0; i--) {
@@ -177,7 +194,7 @@ export class AudioOrchestrator {
     }
     if (upcoming.map((t) => t.queueId || t.id).join("|") === before)
       upcoming.push(upcoming.shift()!);
-    this.reorder([...this.state.queue.slice(0, start), ...upcoming]);
+    this.reorder([...this.state.queue.slice(0, start), ...upcoming, ...tail]);
     this.update({ shuffled: true });
   }
   reorderUpcoming(ids: string[]) {
@@ -209,6 +226,7 @@ export class AudioOrchestrator {
       this.loadingTimer = setTimeout(() => {
         this.loadingTimer = undefined;
         if (generation !== this.generation || !this.state.loading) return;
+        if (this.waitingNetwork) return this.update({});
         void this.pause();
         this.update({
           error: "La fuente tardó demasiado. Revisa tu conexión y pulsa Reintentar.",
@@ -261,12 +279,17 @@ export class AudioOrchestrator {
       this.loadedId = "";
       this.update({ queue: saved.queue, index, position, playing: false, loading: false });
       this.syncQueue();
+      this.scheduleContinuation();
     } catch { /* A damaged save is ignored. */ }
   }
   /** Second to start from on the next play of the restored song. */
   private resumeAt?: { queueId?: string; ms: number };
   get current() {
     return this.state.queue[this.state.index];
+  }
+  /** Songs waiting after the one that plays. */
+  get ahead() {
+    return Math.max(0, this.state.queue.length - 1 - this.state.index);
   }
   get nextTrack() {
     return this.state.queue[this.state.index + 1];
@@ -294,7 +317,10 @@ export class AudioOrchestrator {
     await Audio.addListener("onPlaybackStateChanged", (e) => {
       this.externalResume(e);
       if (this.current?.source === "youtube" && !this.state.error && this.accepts(e))
-        this.update({ playing: e.playing, loading: e.loading || false });
+        {
+          this.waitingNetwork = !!e.waiting && !e.playing;
+          this.update({ playing: e.playing, loading: e.loading || false });
+        }
     });
     await Audio.addListener("onTrackEnded", (event) => {
       if (this.current?.source === "youtube" && this.accepts(event ?? {}) && !this.state.error)
@@ -304,6 +330,7 @@ export class AudioOrchestrator {
       if (
         this.state.error || !this.accepts(event) || this.current?.source !== "spotify"
       ) return;
+      this.waitingNetwork = !!event.waiting && !event.playing;
       this.update({
         playing: event.playing,
         loading: event.loading,
@@ -352,6 +379,7 @@ export class AudioOrchestrator {
       if (index >= 0 && !this.ignoreNative) {
         if (index === this.state.index && e.prepared !== false && this.state.error) return;
         this.generation++;
+        this.waitingNetwork = false;
         this.clearLoadingTimer();
         const previous = this.current;
         const position = this.state.position;
@@ -379,9 +407,9 @@ export class AudioOrchestrator {
       if (this.current?.source !== "youtube" || !this.accepts(event)) return;
       if (event.trackId && event.trackId !== this.current.id) return;
       this.loadedId = "";
-      // Blocked or removed upload: play another version of the same song, else the next song.
+      // Blocked or removed upload: the same song from Spotify or another upload, else the next song.
       if (UNPLAYABLE.has(event.code)) {
-        void this.replaceUnplayable(this.current);
+        void this.replaceUnplayable(this.current, event.code, event.message, event.positionMs);
         return;
       }
       this.update({
@@ -392,6 +420,11 @@ export class AudioOrchestrator {
         playing: false,
         loading: false,
       });
+    });
+    // A song still waiting turned out to be blocked: it changes source before its turn comes.
+    await Audio.addListener("onAudioBlocked", (event) => {
+      blockUpload(event.videoId, event.code);
+      void this.replaceBlockedAhead();
     });
     await Audio.addListener("onRequestNext", () => void this.next());
     await Audio.addListener("onRequestPrevious", () => void this.previous());
@@ -422,6 +455,7 @@ export class AudioOrchestrator {
         playing: native.playing,
         loading: native.loading || false,
       });
+      this.scheduleContinuation();
     } else if (restoreGeneration === this.generation && !this.current) this.restoreSession();
     if (typeof document !== "undefined")
       document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") this.saveSession(); });
@@ -437,6 +471,7 @@ export class AudioOrchestrator {
   async playList(queue: QueueItem[], index = 0) {
     this.generation++;
     this.context++;
+    this.round = 0;
     // What JAM guests added and has not played yet stays: it plays right after the new song,
     // whether the owner chose it by voice, a search or an album.
     const guests = this.state.queue.slice(this.state.index + 1).filter((t) => t.jamGuest);
@@ -490,6 +525,30 @@ export class AudioOrchestrator {
       changed ||= !!next && next !== entry;
     }
     if (changed) this.syncQueue();
+    // Opening the links ahead of time also tells which songs YouTube will refuse.
+    prefetchAudio(this.state.queue.slice(this.state.index + 1, this.state.index + 4));
+    void this.replaceBlockedAhead();
+  }
+  private replacingAhead = false;
+  /** The next songs YouTube refuses get their other source now, so the change is never heard. */
+  private async replaceBlockedAhead() {
+    if (this.replacingAhead) return;
+    this.replacingAhead = true;
+    let changed = false;
+    try {
+      const start = this.state.index + 1;
+      for (const entry of this.state.queue.slice(start, start + 4)) {
+        if (entry.source !== "youtube" || entry.offlinePath || !isBlocked(entry.videoId)) continue;
+        const other = await otherSource(entry, new Set(this.twinOnce === entry.queueId ? ["spotify"] : [])).catch(() => undefined);
+        const at = this.state.queue.findIndex((t) => t.queueId === entry.queueId);
+        if (!other || at <= this.state.index || this.state.queue[at].videoId !== entry.videoId) continue;
+        const queue = [...this.state.queue];
+        queue[at] = other;
+        this.update({ queue });
+        changed = true;
+      }
+    } finally { this.replacingAhead = false; }
+    if (changed) this.syncQueue();
   }
   async playCurrent() {
     let track = this.current;
@@ -502,6 +561,7 @@ export class AudioOrchestrator {
       ? { refreshSource: true, positionMs: Math.round(this.state.position * 1000), offlinePath: undefined }
       : this.state.error ? { refreshSource: true, positionMs: Math.round(this.state.position * 1000) } : undefined;
     const generation = ++this.generation;
+    this.waitingNetwork = false;
     this.ignoreNative = false;
     this.loadedId = "";
     this.clearLoadingTimer();
@@ -522,6 +582,18 @@ export class AudioOrchestrator {
         const queue = [...this.state.queue];
         queue[this.state.index] = track;
         this.update({ queue });
+      }
+      // Refused before: straight to its other source, without waiting for YouTube to refuse it again.
+      if (track.source === "youtube" && !track.offlinePath && isBlocked(track.videoId) && !this.triedFor(track).has(track.videoId!)) {
+        const other = await otherSource(track, this.triedFor(track)).catch(() => undefined);
+        if (generation !== this.generation) return;
+        if (other) {
+          track = other;
+          const queue = [...this.state.queue];
+          queue[this.state.index] = track;
+          this.update({ queue });
+          this.selection.start(track.queueId, track.source);
+        }
       }
       if (track.source === "spotify") {
         // The native Spotify load switches and pauses the previous source atomically.
@@ -598,6 +670,11 @@ export class AudioOrchestrator {
       }
       // A song with no playable version anywhere is skipped, so the music doesn't stop.
       if (generation === this.generation && code === "SPOTIFY_NO_TWIN" && this.skipUnplayable()) return;
+      // YouTube refused it on opening: the same song from its other source, without asking anybody.
+      if (generation === this.generation && !this.state.error && original?.source === "youtube" && code && UNPLAYABLE.has(code)) {
+        void this.replaceUnplayable(original, code, (error as Error).message);
+        return;
+      }
       if (generation === this.generation && !this.state.error)
         this.update({
           loading: false,
@@ -615,15 +692,33 @@ export class AudioOrchestrator {
     void this.next(false);
     return true;
   }
-  /** Another upload of the same song when this one is blocked or removed; otherwise the next song. */
-  private async replaceUnplayable(track: QueueItem) {
+  /** What already failed for the song that plays: "spotify" and the uploads tried. */
+  private tried = { queueId: "", sources: new Set<string>() };
+  private triedFor(track: QueueItem) {
+    const queueId = track.queueId ?? "";
+    if (!queueId || this.tried.queueId !== queueId) this.tried = { queueId, sources: new Set() };
+    // Its Spotify recording already failed here: this is the YouTube copy.
+    if (this.twinOnce && this.twinOnce === queueId) this.tried.sources.add("spotify");
+    return this.tried.sources;
+  }
+  /** The same song from its other source (Spotify, or another upload) when YouTube refuses it; otherwise the next song. */
+  private async replaceUnplayable(track: QueueItem, code = "AUDIO_UNAVAILABLE", message = "", positionMs = 0) {
     const generation = this.generation;
+    // With YouTube limiting this connection another upload would fail too, and the upload is fine.
+    const limited = code === "AUDIO_RATE_LIMIT";
+    if (!limited) blockUpload(track.videoId, code);
     this.update({ loading: true, playing: false, error: "", errorCode: "" });
-    const other = await anotherVersion(track, track.videoId).catch(() => undefined);
+    const other = await otherSource(track, this.triedFor(track), limited).catch(() => undefined);
     if (generation !== this.generation || this.current?.queueId !== track.queueId) return;
-    if (!other) { if (!this.skipUnplayable()) this.update({ loading: false, error: "No encontré otra versión que se pueda reproducir.", errorCode: "AUDIO_UNAVAILABLE" }); return; }
+    if (!other) {
+      if (limited) this.update({ loading: false, error: message || "YouTube limitó las solicitudes de audio. Espera un momento y reintenta.", errorCode: code });
+      else if (!this.skipUnplayable()) this.update({ loading: false, error: "No encontré otra versión que se pueda reproducir.", errorCode: "AUDIO_UNAVAILABLE" });
+      return;
+    }
     const queue = [...this.state.queue];
-    queue[this.state.index] = { ...track, videoId: other.videoId, duration: track.duration || other.duration, offlinePath: undefined };
+    queue[this.state.index] = other;
+    // The same recording goes on at the second where it stopped.
+    if (other.source === "youtube" && positionMs > 15_000) this.resumeAt = { queueId: other.queueId, ms: positionMs };
     this.update({ queue });
     await this.playCurrent();
   }
@@ -632,15 +727,26 @@ export class AudioOrchestrator {
   private extending?: Promise<void>;
   /** Turned off by tests and by "pause at the end of this song". */
   continueAutomatically = true;
-  /**
-   * "La música no se detiene": with two songs or fewer left, appends related songs (and recently
-   * played ones) so the queue never runs out, never repeating a song that is already in it.
-   */
   private continuationTimer?: ReturnType<typeof setTimeout>;
+  /** Blocks added to this list: they alternate what they follow (continuation.ts). */
+  private round = 0;
+  /** Searches in a row that found almost nothing: no connection, or a song nobody knows. */
+  private dry = 0;
   /** A few seconds after a song starts, so finding more music never competes with starting this one. */
-  private scheduleContinuation() {
+  private scheduleContinuation(delay = 4000) {
+    if (delay === 4000) this.dry = 0;
     clearTimeout(this.continuationTimer);
-    this.continuationTimer = setTimeout(() => void this.ensureContinuation(), 4000);
+    this.continuationTimer = setTimeout(() => { this.continuationTimer = undefined; void this.ensureContinuation(); }, delay);
+  }
+  private noted = new Set<string>();
+  /** A song of MURMUR's counts as suggested when its turn is near, not when it enters a long queue. */
+  private noteSuggested() {
+    const near = this.state.queue.slice(this.state.index + 1, this.state.index + 1 + SUGGESTED_AHEAD)
+      .filter((t) => (t.smart || t.continuation) && !this.noted.has(t.queueId ?? t.id));
+    if (!near.length) return;
+    if (this.noted.size > 1000) this.noted.clear();
+    near.forEach((t) => this.noted.add(t.queueId ?? t.id));
+    rememberSuggested(near);
   }
   /**
    * What the endless queue adds next. A mood the listener asked for ("pon algo triste") goes on;
@@ -648,7 +754,10 @@ export class AudioOrchestrator {
    * otherwise songs related to what played.
    */
   private async nextBlock(): Promise<QueueItem[]> {
-    const current = this.current;
+    const { queue, index } = this.state;
+    // While a JAM guest's song plays, the mood is still the one of the owner's music around it.
+    const current = this.current?.jamGuest
+      ? queue.slice(0, index).reverse().find((t) => !t.jamGuest) ?? this.current : this.current;
     const asked = current?.moodAsked ? moodByKey(current.moodKey) : undefined;
     if (asked) {
       const picks = await moodPicks(asked, this.state.queue, CONTINUE_BATCH, true).catch(() => []);
@@ -664,19 +773,37 @@ export class AudioOrchestrator {
         if (picks.length) return picks;
       }
     }
-    return continuationPicks(this.state.queue, current);
+    return continuationPicks(this.state.queue, this.current, CONTINUE_BATCH, undefined, [], this.round++, this.dry > 0);
   }
-  ensureContinuation(): Promise<void> | undefined {
+  /**
+   * "La música no se detiene": keeps at least QUEUE_MIN songs waiting, one block after another,
+   * never repeating a song that is already in the queue. Resolves when the first block is in.
+   */
+  ensureContinuation(rounds = 5): Promise<void> | undefined {
     if (!isNative || !this.continueAutomatically || this.extending || !this.current) return this.extending;
-    if (this.state.queue.length - 1 - this.state.index > CONTINUE_WHEN_LEFT) return;
+    if (this.ahead >= QUEUE_REFILL) return;
     const context = this.context;
+    let added = 0;
     this.extending = (async () => {
-      const picks = await this.nextBlock();
-      if (context !== this.context || !picks.length) return;
+      const found = await this.nextBlock();
+      if (context !== this.context) return;
+      // Somebody may have queued the same song while this block was being looked for.
+      const waiting = new Set(this.state.queue.map(songKey));
+      const picks = found.filter((t) => !waiting.has(songKey(t)));
+      if (!picks.length) return;
+      added = picks.length;
       this.update({ queue: [...this.state.queue, ...picks.map((t) => ({ ...t, queueId: crypto.randomUUID() }))] });
       this.syncQueue();
       void this.bridgeUpcoming();
-    })().catch(() => {}).finally(() => { this.extending = undefined; });
+    })().catch(() => {}).finally(() => {
+      this.extending = undefined;
+      if (context !== this.context) return this.scheduleContinuation();
+      const before = this.dry;
+      this.dry = added >= 4 ? 0 : before + 1;
+      // Found almost nothing: once more right away, accepting songs suggested lately, then with time.
+      if (this.dry < 2 && rounds > 1) void this.ensureContinuation(rounds - 1);
+      else if (this.dry && this.dry < 5 && this.ahead < QUEUE_MIN) this.scheduleContinuation(15_000 * 2 ** this.dry);
+    });
     return this.extending;
   }
   /**
@@ -731,15 +858,39 @@ export class AudioOrchestrator {
       void recordListening(this.current, this.state.position, true).catch(
         () => {},
       );
+    const [tapped, ...after] = this.state.queue.slice(index);
+    // What JAM guests asked for and has not played yet is not lost: it goes right after.
+    const guests = this.state.queue.slice(this.state.index + 1, Math.max(index, this.state.index + 1)).filter((t) => t.jamGuest);
     this.update({
       // Tapped by the listener: from here on it is their choice, and what comes next follows it.
-      queue: this.state.queue.slice(index).map((t, i) => i || !(t.smart || t.continuation) ? t : { ...t, smart: undefined, continuation: undefined }),
+      queue: [tapped.smart || tapped.continuation ? { ...tapped, smart: undefined, continuation: undefined } : tapped, ...guests, ...after],
       index: 0,
       position: 0,
       error: "",
       errorCode: "",
     });
     await this.playCurrent();
+  }
+  /**
+   * A DJ of the JAM taps a song: it plays right now. Unlike the owner's tap nothing leaves the queue
+   * (the song jumps to the front and the rest waits), and it teaches nothing about the owner.
+   */
+  playNow(queueId: string): boolean {
+    const { queue, index, playing, loading } = this.state;
+    const at = queue.findIndex((t) => t.queueId === queueId);
+    if (at < 0) return false;
+    if (at === index) {
+      if (!playing && !loading) void this.toggle();
+      return true;
+    }
+    const previous = this.current;
+    if (previous) this.finished(previous, this.state.position, false);
+    const rest = queue.filter((_, i) => i !== at);
+    const here = at < index ? index - 1 : index;
+    rest.splice(here + 1, 0, queue[at]);
+    this.update({ queue: rest, index: here + 1, position: 0, error: "", errorCode: "" });
+    void this.playCurrent();
+    return true;
   }
   /** MURMUR's own songs skipped one after another: what it was adding is not what the owner wants now. */
   private skipRun = 0;
@@ -789,7 +940,13 @@ export class AudioOrchestrator {
     this.pausedAt = Date.now();
     this.clearLoadingTimer();
     this.selection.cancel();
-    if (this.state.loading) this.loadedId = "";
+    // Paused while a song that was already playing waits for the signal: play goes on at the same
+    // second. One still opening is opened again, from where it was going to start.
+    const ms = Math.round(this.state.position * 1000);
+    if (this.state.loading && !(ms > 3000 && this.loadedId && this.loadedId === this.current?.id)) {
+      this.loadedId = "";
+      if (ms > 3000) this.resumeAt = { queueId: this.current?.queueId, ms };
+    }
     this.update({ playing: false, loading: false });
     try {
       if (isNative) {

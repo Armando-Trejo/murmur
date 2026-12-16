@@ -10,7 +10,16 @@ Léelo primero si continúas MURMUR en otra PC u otra sesión. El detalle técni
 - No escribir contraseñas en formularios. Las sesiones de YouTube Music y Spotify las inicia él en el teléfono.
 - No inventar resultados: lo probado en el teléfono se dice como probado, y lo demás como no verificado.
 
-## Estado actual: 2.23.1 (code 47)
+## Estado actual: 2.24.0 (code 48)
+- **JAM, el DJ toca y suena**: tocar una canción (resultados o cola) la reproduce si el invitado es DJ; los demás solo añaden. La app avisa a la página con `play: 1` en el estado; sin eso (apps viejas) la página se comporta como antes.
+- **JAM, búsqueda** (`src/core/jamSearch.ts`): `rankSearch` reconoce al artista aunque venga mal escrito («505 artic»), pone primero lo suyo, endereza las subidas con título y artista invertidos y manda al final covers, karaokes, aceleradas y en vivo que nadie pidió. Si a Spotify le faltó la canción por el error de escritura, `correctedSearch` pregunta otra vez. Antes se alternaban las tres fuentes por turnos sin comparar.
+- **Cola de 30** (`QUEUE_MIN` en `continuation.ts`): siempre al menos 30 canciones afines por delante.
+- **Cortes**: búfer de 45/90 s; sin señal se espera hasta 10 min y la canción sigue donde iba (`NetworkState.kt`, `waitForNetwork`); YouTube sigue sonando hasta que Spotify entra (`carryUntilSpotify`, `leadIntoSpotify`). Pausar mientras se espera la señal cancela la espera, y al reproducir sigue en el mismo segundo. Un enlace que YouTube rechaza a media canción (403) se renueva sin que se oiga (`AudioRangeDataSource.kt`). Si el reproductor web de Spotify pide el audio tarde, la canción de YouTube recién elegida no se queda en pausa (`takeFocusBack`). De YouTube a YouTube queda el silencio de abrir la siguiente (1.5 a 2 s medidos en la 2.23.1).
+- **Alternar YouTube ↔ Spotify** (`otherSource.ts`, `blockedUploads.ts`): si YouTube no deja abrir una subida (`AUDIO_BLOCKED`), MURMUR busca la misma canción en Spotify y luego en otras subidas; si no está, sigue con la siguiente. La subida bloqueada se recuerda 7 días, y las 4 próximas de la cola se cambian antes de su turno. Si Spotify falla, suena la versión de YouTube. Antes el plan B no se activaba cuando fallaba al abrir y la canción se quedaba en «Reintentar».
+  - El reemplazo debe ser del mismo artista. Si la subida no dice de quién es («Beretta», canal «fresh music»), `identify` lo averigua con otras subidas del mismo título y duración; con un título de una sola palabra y sin artista, pasa a la siguiente antes que poner la canción de otro.
+  - Para probar una subida: `ExtractorNetworkSmokeTest.whyASongDoesNotOpen` con `MURMUR_VIDEO_IDS`. `EMNlttmUbyI` estaba bloqueada el 16 dic 2026.
+
+### 2.23.1 (code 47)
 - **QR de la JAM estándar** (`src/core/qr.ts`): cuadros negros sobre blanco, margen de 4 y sin logo encima. El anterior (puntos redondos, esquinas moradas y logo al centro) no lo leía OpenCV en ninguna de 20 pruebas; este pasa las 20. No volver a decorarlo: la marca va fuera del código.
 
 ### 2.23.0 (code 46)

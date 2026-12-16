@@ -34,4 +34,41 @@ class ExtractorNetworkSmokeTest {
             assertEquals(1024,response.body!!.byteStream().readNBytes(1024).size)
         }
     }
+    /**
+     * YouTube can serve the first megabyte of a link (about a minute) and then answer 403. Reads every
+     * source at several points of the song: what is refused past the first minute shows up here.
+     */
+    @Test fun linksStayReadableToTheEndOfTheSong() {
+        assumeTrue("Opt-in live network smoke", System.getProperty("murmur.networkSmoke") == "true")
+        val ids = (System.getProperty("murmur.videoIds") ?: "9PnOG67flRA,qU9mHegkTc4,syjNM66O4qg").split(',')
+        val report = StringBuilder()
+        for (id in ids) {
+            val paths = listOf<Pair<String, () -> List<PlaybackSource>>>(
+                "directo" to { YouTubeMusicResolver.resolve(id).sources },
+                "extractor" to { NativeNetwork.playbackSources(NativeNetwork.extract(id)) })
+            for ((name, sources) in paths) {
+                val found = try { sources() } catch (error: Exception) { report.append("$id $name: ${error.javaClass.simpleName} ${error.message?.take(90)}\n"); continue }
+                for (source in found.take(6)) {
+                    val url = source.uri.toHttpUrl()
+                    val length = url.queryParameter("clen")?.toLongOrNull() ?: 0
+                    val agent = if (url.queryParameter("c") == "ANDROID_MUSIC") YouTubeMusicResolver.USER_AGENT else NativeNetwork.USER_AGENT
+                    val codes = listOf(0L, 900_000L, 1_100_000L, length / 2, length - 2_000).filter { it >= 0 }.map { at ->
+                        NativeNetwork.client.newCall(okhttp3.Request.Builder().url(source.uri).header("User-Agent", agent)
+                            .header("Range", "bytes=$at-${at + 1023}").build()).execute().use { it.code } }
+                    report.append("$id $name c=${url.queryParameter("c")} itag=${url.queryParameter("itag")} pot=${url.queryParameter("pot") != null} ${source.mime} clen=$length $codes\n")
+                }
+            }
+        }
+        println(report)
+    }
+
+    /** Why songs do not open: the reason of each client, for the ids in MURMUR_VIDEO_IDS. */
+    @Test fun whyASongDoesNotOpen() {
+        assumeTrue(System.getProperty("murmur.networkSmoke")=="true")
+        val ids = System.getenv("MURMUR_VIDEO_IDS").orEmpty().split(',').filter { it.length == 11 }
+        for (id in ids) {
+            val failure = runCatching { NativeNetwork.playbackSources(NativeNetwork.extract(id)).size }
+            println("ABRE $id " + failure.fold({ "ok $it" }, { e -> generateSequence(e as Throwable?) { it.cause }.take(4).joinToString(" <- ") { it.javaClass.simpleName + ": " + it.message?.take(140) } }))
+        }
+    }
 }

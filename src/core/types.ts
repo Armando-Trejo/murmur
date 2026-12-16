@@ -50,6 +50,8 @@ export interface QueueItem extends CustomArtwork {
   addedAt?: number;
   bpm?: number;
   popularity?: number;
+  /** Who uploaded a YouTube search result; only the search fills it. */
+  channelTitle?: string;
   viewCount?: number;
   queueId?: string;
   /** Added by the user with "Añadir a la cola"; plays before the rest of the context, in order. */

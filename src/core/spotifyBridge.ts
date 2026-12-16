@@ -1,4 +1,5 @@
 import { Audio, Auth, isNative } from "../native";
+import { isBlocked } from "./blockedUploads";
 import { db } from "./db";
 import { normalize, parseFanUpload } from "./FanUploadParser";
 import { similarity } from "./SourceResolver";
@@ -118,16 +119,17 @@ export function rememberTwin(id: string, song: YouTubeSong) {
 /** YouTube Music twin of a Spotify track, cached on the device (null means "no safe match"). */
 export async function youtubeTwin(track: QueueItem): Promise<YouTubeSong | undefined> {
   if (!isNative) return;
-  if (memory.has(track.id)) return memory.get(track.id) ?? undefined;
+  const usable = (song?: YouTubeSong | null) => !isBlocked(song?.videoId);
+  if (memory.has(track.id) && usable(memory.get(track.id))) return memory.get(track.id) ?? undefined;
   const key = "twin:v1:" + track.id;
   const cached = await db.settings.get(key);
-  if (cached) {
+  if (cached && usable(cached.value as YouTubeSong | null)) {
     memory.set(track.id, cached.value as YouTubeSong | null);
     return (cached.value as YouTubeSong | null) ?? undefined;
   }
   const query = [cleanTitle(track.title), creditedArtists(track.artist)[0] ?? track.artist].filter(Boolean).join(" ");
   const { songs } = await Auth.youtubeSongs({ query });
-  const twin = pickTwin(track, songs ?? []) ?? null;
+  const twin = pickTwin(track, (songs ?? []).filter(usable)) ?? null;
   memory.set(track.id, twin);
   await db.settings.put({ key, value: twin }).catch(() => {});
   return twin ?? undefined;
@@ -149,26 +151,42 @@ export function bridged(track: QueueItem, twin: YouTubeSong): QueueItem {
 }
 
 /**
+ * The same song when nobody knows who plays it: same title, same length, and a title of more than one
+ * word. Many songs are called «Beretta»: the next song is better than somebody else's.
+ */
+export function sameUnsigned(track: Pick<QueueItem, "title" | "duration">, song: Pick<QueueItem, "title" | "duration">) {
+  return normalize(track.title).includes(" ") && track.duration > 0 && Math.abs(track.duration - song.duration) <= 2 &&
+    similarity(track.title, song.title) >= 0.9;
+}
+
+/**
  * Any YouTube upload of the same song (YouTube Music song, official video, lyric video), for when
  * YouTube Music has no twin of a Spotify track or its copy is blocked here. `exclude` skips the
- * upload that just failed. Stricter than nothing, looser than the twin: 0.6.
+ * uploads that already failed. Stricter than nothing, looser than the twin: 0.6.
  */
-export async function anotherVersion(track: Pick<QueueItem, "title" | "artist" | "duration">, exclude?: string): Promise<YouTubeSong | undefined> {
+export async function anotherVersion(track: Pick<QueueItem, "title" | "artist" | "duration">, exclude: (videoId: string) => boolean = isBlocked): Promise<YouTubeSong | undefined> {
   if (!isNative) return;
   const query = [cleanTitle(track.title), creditedArtists(track.artist)[0] ?? track.artist].filter(Boolean).join(" ");
   const [songs, videos] = await Promise.allSettled([Auth.youtubeSongs({ query }), Audio.searchYouTube({ query })]);
-  const candidates: YouTubeSong[] = [
+  const candidates: (YouTubeSong & { said?: string })[] = [
     ...(songs.status === "fulfilled" ? songs.value.songs ?? [] : []),
     ...(videos.status === "fulfilled" ? videos.value.tracks ?? [] : []).flatMap((video) => {
       if (!video.videoId) return [];
       const parsed = parseFanUpload(video.title);
-      return [{ videoId: video.videoId, title: parsed.title || video.title, artist: parsed.artist || video.artist,
+      return [{ videoId: video.videoId, title: parsed.title || video.title, artist: parsed.candidateArtist ?? video.channelTitle ?? video.artist,
+        said: video.title + " " + (video.channelTitle ?? ""),
         duration: video.duration, artworkUrl: video.artworkUrl }];
     }),
-  ].filter((song) => song.videoId && song.videoId !== exclude);
+  ].filter((song) => song.videoId && !exclude(song.videoId));
+  if (!track.artist) return candidates.find((song) => sameUnsigned(track, song));
   let best: YouTubeSong | undefined;
   let score = 0;
-  for (const song of candidates) {
+  // Same title and length by somebody else is another song: the artist has to be named somewhere.
+  const tight = (text: string) => normalize(text).replace(/\s+/g, "");
+  const wanted = creditedArtists(track.artist);
+  const theirs = (song: YouTubeSong & { said?: string }) => wanted.some((name) => tight(song.artist + " " + (song.said ?? "")).includes(tight(name)) ||
+    creditedArtists(song.artist).some((got) => similarity(got, name) >= 0.7));
+  for (const song of candidates.filter(theirs)) {
     const s = twinScore(track, song);
     if (s > score) { score = s; best = song; }
   }

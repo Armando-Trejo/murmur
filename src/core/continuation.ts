@@ -1,17 +1,21 @@
 import { db } from "./db";
 import { magicPicks } from "./magicShuffle";
 import { sameUpload, songKey } from "./blendMixes";
-import { curate, rememberSuggested, suggestedLately } from "./curator";
+import { curate, suggestedLately } from "./curator";
 import { affinity, getTaste } from "./taste";
 import { normalize } from "./FanUploadParser";
 import { creditedArtists } from "../components/ArtistProfile";
 import type { HistoryEntry, QueueItem } from "./types";
 import type { Mood } from "./moods";
 
-/** When this many songs or fewer remain after the current one, MURMUR adds more. */
-export const CONTINUE_WHEN_LEFT = 2;
-/** Songs added each time the queue is about to run out (and each time "aleatorio" asks for a new selection). */
+/** There are always at least this many songs waiting after the one that plays. */
+export const QUEUE_MIN = 30;
+/** More are looked for a little before that, so the list is never seen below QUEUE_MIN. */
+export const QUEUE_REFILL = QUEUE_MIN + 6;
+/** Songs found at a time (and each time "aleatorio" asks for a new selection). */
 export const CONTINUE_BATCH = 15;
+/** Songs this close to the one that plays count as suggested; the ones further back may never be heard. */
+export const SUGGESTED_AHEAD = 8;
 
 const lead = (artist: string) => normalize(creditedArtists(artist)[0] ?? artist);
 /** A JAM guest's song (not saved by the owner) never decides what MURMUR picks next. */
@@ -55,14 +59,15 @@ function sampleLeaning<T>(list: T[], count: number): T[] {
 
 /**
  * Orders a selection so the same artist never plays twice in a row when there is another choice,
- * and no artist takes more than `perArtist` places.
+ * and no artist takes more than `perArtist` places. `after`: the song the selection follows.
  */
-export function spread(tracks: QueueItem[], limit: number, perArtist = 2): QueueItem[] {
+export function spread(tracks: QueueItem[], limit: number, perArtist = 2, after?: QueueItem): QueueItem[] {
   const pool = [...tracks];
   const out: QueueItem[] = [];
   const count = new Map<string, number>();
   while (out.length < limit && pool.length) {
-    const last = out.length ? lead(out[out.length - 1].artist) : "";
+    const before = out[out.length - 1] ?? after;
+    const last = before ? lead(before.artist) : "";
     let at = pool.findIndex((t) => lead(t.artist) !== last && (count.get(lead(t.artist)) ?? 0) < perArtist);
     if (at < 0) at = pool.findIndex((t) => (count.get(lead(t.artist)) ?? 0) < perArtist);
     if (at < 0) break;
@@ -86,9 +91,27 @@ export function anchorOf(queue: QueueItem[], current?: QueueItem): QueueItem | u
 }
 
 /**
+ * The songs of this session that were heard well, newest first: they say how the night is going (its
+ * mood, its energy, its artists). Only what already played, never what is still waiting.
+ */
+export function goingWell(queue: QueueItem[], current: QueueItem | undefined, history: HistoryEntry[]): QueueItem[] {
+  const at = current ? queue.findIndex((t) => (current.queueId ? t.queueId === current.queueId : t.id === current.id)) : -1;
+  const played = new Map((at >= 0 ? queue.slice(0, at + 1) : queue).filter((t) => !fromGuest(t)).map((t) => [t.id, t]));
+  const out: QueueItem[] = [];
+  for (const e of history.slice(0, 60)) {
+    const track = played.get(e.trackId);
+    if (!track || e.guest || out.includes(track)) continue;
+    if (!e.skipped && (e.seconds >= 90 || (track.duration > 0 && e.seconds >= track.duration * 0.6))) out.push(track);
+  }
+  return out;
+}
+
+/**
  * "La música no se detiene": what plays after a song on its own, a search, a voice request, an album
  * or a playlist, 15 songs at a time, chosen by the curator (curator.ts) around the last song the
- * owner chose. Never a song already in the queue (nor another version of it), nor one heard in the
+ * owner chose. Every second block (`round`) starts from a song of this session that was heard well
+ * instead, so the queue follows how the session goes and comes back to what was chosen before it
+ * drifts away. Never a song already in the queue (nor another version of it), nor one heard in the
  * last days or suggested in the last weeks unless nothing else is left.
  */
 export async function continuationPicks(
@@ -97,25 +120,29 @@ export async function continuationPicks(
   count = CONTINUE_BATCH,
   recent: () => Promise<QueueItem[]> = recentlyPlayed,
   avoid: QueueItem[] = [],
+  round = 0,
+  /** Nothing new turned up: songs suggested lately are welcome again. */
+  relaxed = false,
 ): Promise<QueueItem[]> {
   const used = new Set([...queue, ...avoid].map(songKey));
-  const seed = anchorOf(queue, current);
+  const anchor = anchorOf(queue, current);
   const own = queue.filter((t) => !fromGuest(t));
   const [history, library] = await Promise.all([
     db.history.orderBy("at").reverse().limit(3000).toArray().catch(() => [] as HistoryEntry[]),
     db.tracks.toArray().catch(() => [] as QueueItem[]),
   ]);
   const byId = new Map(library.map((t) => [t.id, t]));
-  const lately = suggestedLately();
+  const well = goingWell(queue, current, history).filter((t) => t !== anchor);
+  const seed = round % 2 && well.length ? well[Math.floor(Math.random() * Math.min(4, well.length))] : anchor;
+  const lately = relaxed ? new Map<string, number>() : suggestedLately();
   const fresh = (t: QueueItem) => !lately.has(songKey(t));
   const habits = seed ? sampleLeaning(habitsAfter(seed, history, byId).map((h) => h.track).filter((t) => !used.has(songKey(t))), 4) : [];
   // Another song of what the owner was playing (the playlist, the album) widens the search.
   const chosen = own.filter((t) => t !== seed && !t.smart && !t.continuation && songKey(t) !== (seed ? songKey(seed) : "")).slice(-12);
   // After a long while on one song, a pick that was heard to the end opens the next branch.
-  const liked = new Set(history.slice(0, 60).filter((e) => e.by === "murmur" && !e.guest && !e.skipped && e.seconds >= 90).map((e) => e.trackId));
-  const welcomed = own.filter((t) => (t.smart || t.continuation) && liked.has(t.id));
+  const welcomed = well.filter((t) => t !== seed && (t.smart || t.continuation));
   const branches = chosen.length ? chosen : welcomed;
-  const other = branches[Math.floor(Math.random() * branches.length)];
+  const other = seed !== anchor ? anchor : branches[Math.floor(Math.random() * branches.length)];
 
   const picks: QueueItem[] = [];
   const add = (track: QueueItem) => {
@@ -124,13 +151,12 @@ export async function continuationPicks(
     used.add(key);
     picks.push(track);
   };
-  if (seed) (await curate(seed, { count, used: new Set(used), other, habits, history, library: byId }).catch(() => [])).forEach(add);
+  if (seed) (await curate(seed, { count, used: new Set(used), other, habits, history, library: byId, suggested: lately }).catch(() => [])).forEach(add);
   // Offline or a seed nobody knows: the owner's habits, related artists and what was heard lately.
   if (picks.length < count) habits.filter(fresh).forEach(add);
   if (picks.length < count) (await magicPicks(own.slice(-12), seed, count - picks.length).catch(() => [])).filter(fresh).forEach(add);
-  if (picks.length < Math.min(count, 3)) (await recent().catch(() => [])).filter(fresh).forEach(add);
-  const result = spread(picks, count, 3);
-  rememberSuggested(result);
+  if (picks.length < (relaxed ? count : Math.min(count, 3))) (await recent().catch(() => [])).filter(fresh).forEach(add);
+  const result = spread(picks, count, 3, queue[queue.length - 1]);
   return result.map((track) => ({ ...track, smart: true, continuation: true, userQueued: undefined, jamGuest: undefined }));
 }
 
@@ -172,6 +198,5 @@ export async function moodPicks(mood: Mood, queue: QueueItem[], count: number, a
     perArtist.set(lead(t.artist), n + 1);
     out.push({ ...t, mood: mood.spoken, moodKey: mood.key, moodAsked: asked || undefined, continuation: true });
   }
-  rememberSuggested(out);
   return out;
 }
