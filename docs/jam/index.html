@@ -95,9 +95,12 @@ header{display:flex;align-items:center;justify-content:space-between;gap:12px;mi
 .row{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:12px;align-items:center;padding:7px 4px 7px 8px;border-radius:14px;transition:background .2s}
 .row>img,.row>.ph{width:52px;height:52px;border-radius:9px;object-fit:cover;background:var(--active)}
 .open{display:block;min-width:0;text-align:left;width:100%}
-/* A DJ's row plays when tapped: the cover says so. */
+/* A DJ's row plays when tapped. The play button shares the cover's cell, so it is centred at any size,
+   and only appears under the pointer (or with the keyboard, or while the song starts). */
 .row.tap{cursor:pointer}
-.row.tap::before{content:"";position:absolute;left:8px;top:50%;width:52px;height:52px;margin-top:-26px;border-radius:9px;pointer-events:none;background:rgba(0,0,0,.38) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23fff'%3E%3Cpath d='M8 5.5v13a.6.6 0 0 0 .9.5l10.4-6.5a.6.6 0 0 0 0-1L8.9 5a.6.6 0 0 0-.9.5z'/%3E%3C/svg%3E") center/26px no-repeat}
+.row.tap>img,.row.tap>.ph,.row.tap::before{grid-area:1/1}
+.row.tap::before{content:"";place-self:center;z-index:1;width:32px;height:32px;border-radius:50%;pointer-events:none;opacity:0;transform:scale(.8);transition:opacity .16s ease,transform .16s ease;background:rgba(12,8,20,.78) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23fff'%3E%3Cpath d='M8 5.5v13a.6.6 0 0 0 .9.5l10.4-6.5a.6.6 0 0 0 0-1L8.9 5a.6.6 0 0 0-.9.5z'/%3E%3C/svg%3E") center/20px no-repeat}
+.row.tap:has(.open:focus-visible)::before,.row.tap.starting::before{opacity:1;transform:none}
 .row.tap:active,.row.tap.starting{background:rgba(var(--brand-rgb),.2)!important}
 .row.tap.starting::before{animation:sh2 .7s ease-in-out infinite alternate}
 @keyframes sh2{to{opacity:.45}}
@@ -168,7 +171,7 @@ body:has(.sheet:not([hidden])){overflow:hidden}
 #results[inert]{opacity:.35;transition:opacity .15s}
 .note{font-size:.8rem!important;margin:10px 2px 0!important}
 
-@media (hover:hover){.row:hover{background:rgba(255,255,255,.07)}.pill:hover,.opt:hover,.x:hover{background:rgba(255,255,255,.2)}.tool:hover,.addnext:hover,.ctrl button:not(.play):hover{background:rgba(255,255,255,.12)}.tabs button:hover{color:#fff}}
+@media (hover:hover){.row:hover{background:rgba(255,255,255,.07)}.row.tap:hover::before{opacity:1;transform:none}.pill:hover,.opt:hover,.x:hover{background:rgba(255,255,255,.2)}.tool:hover,.addnext:hover,.ctrl button:not(.play):hover{background:rgba(255,255,255,.12)}.tabs button:hover{color:#fff}}
 @media (max-width:759px){
   .who{gap:10px}.live{font-size:.72rem;gap:6px}
   /* Connected is a green dot: the room is for the name. */
