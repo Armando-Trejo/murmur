@@ -516,29 +516,8 @@ img.cover.letterboxed { object-view-box: inset(12.5% 0% 12.5% 0%); }
 }
 
 /* ---------- Folded settings and draggable sheets ---------- */
-.settings-fold { border-radius: 16px; }
-.settings-fold > summary {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-height: 64px;
-  padding: 8px 2px;
-  list-style: none;
-  cursor: pointer;
-}
-.settings-fold > summary::-webkit-details-marker { display: none; }
-.settings-fold > summary > span { display: grid; gap: 2px; flex: 1; min-width: 0; }
-.settings-fold > summary small { font-size: 0.74rem; color: var(--secondary); }
-.settings-fold > summary > svg:first-child { color: var(--brand-readable); flex: none; }
 .fold-chevron { flex: none; color: var(--secondary); transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1); }
-.settings-fold[open] > summary .fold-chevron { transform: rotate(180deg); }
-.settings-fold[open] > :not(summary) { animation: fold-in 280ms cubic-bezier(0.16, 1, 0.3, 1); }
 .advanced-fold { margin: 18px 0 8px; padding: 0 14px; background: #0f0f13; border: 1px solid rgba(255, 255, 255, 0.06); }
-.advanced-fold[open] { padding-bottom: 14px; }
-@keyframes fold-in { from { opacity: 0; transform: translateY(-6px); } }
 .sheet-handle { touch-action: none; cursor: grab; padding: 10px 44px; margin: -10px auto 15px; background-clip: content-box; box-sizing: content-box; }
-@media (prefers-reduced-motion: reduce) {
-  .settings-fold[open] > :not(summary) { animation: none; }
-}
 .directory-grid .cover { width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; border-radius: 12px; margin-bottom: 8px; }
 .directory-song .cover { width: 48px; height: 48px; flex: none; object-fit: cover; border-radius: 6px; }

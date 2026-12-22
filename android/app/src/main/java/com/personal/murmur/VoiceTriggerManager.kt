@@ -14,6 +14,8 @@ object VoiceTriggerManager {
         NativeEvents.emit("onVoiceError", JSObject().put("message", "Android bloqueó la apertura en segundo plano. Usa el mosaico de voz o abre MURMUR."))
         false
     }
-    fun beginListening(context: Context) { HybridMediaService.instance?.setDucking(true); ListeningCue.play(context) }
+    fun beginListening(context: Context) { duck(); ListeningCue.play(context) }
+    /** Only lowers the music; the beep goes apart when it must not wait for this thread. */
+    fun duck() { HybridMediaService.instance?.setDucking(true) }
     fun restoreAudio() { HybridMediaService.instance?.setDucking(false) }
 }

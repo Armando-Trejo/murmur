@@ -54,13 +54,17 @@ class SpotifyWebBackend(private val context:Context,private val tokenProvider:(B
                     if(!state.inactive)resumeAt=state.position
                     if(!state.paused)restarts=0
                     if(!wantPlay && !state.paused){runtime.command("pause");return@collect}
+                    // The end is told once: the page repeats it until another song plays.
+                    if(state.ended && endTold)return@collect
+                    endTold=state.ended
                     events.onEvent(if(state.ended)"end_of_track" else if(state.paused)"paused" else "playing",uri,state.position)
                 }
             }
         }}
         runtime.connect()
     }}
-    override fun load(uri:String){handler.post{this.uri=uri;askedAt=0;resumeAt=0;restarts=0;pending=true;needsLoad=true;wantPlay=true;events?.onEvent("loading",uri,0);engine?.let(::ensure)}}
+    private var endTold=false
+    override fun load(uri:String){handler.post{this.uri=uri;endTold=false;askedAt=0;resumeAt=0;restarts=0;pending=true;needsLoad=true;wantPlay=true;events?.onEvent("loading",uri,0);engine?.let(::ensure)}}
     override fun play(){handler.post{
         wantPlay=true
         val runtime=engine ?: return@post

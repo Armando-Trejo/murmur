@@ -23,6 +23,15 @@ class JamRelayTest {
         assertEquals("murmur-jam/" + java.security.MessageDigest.getInstance("SHA-256").digest("id:abc".toByteArray())
             .take(10).joinToString("") { "%02x".format(it) }, JamCrypto.topic("abc"))
     }
+    /** A guest's app asks only a JAM of the same Wi-Fi, never any other address. */
+    @Test fun aGuestOnlyReachesAJamNearby() {
+        val good = JamGuestUrl.parse("http://192.168.1.20:8737/j/abcDEF123/api/search?q=hola%20t%C3%BA")!!
+        assertEquals("192.168.1.20", good.ip); assertEquals(8737, good.port)
+        assertEquals("/j/abcDEF123/api/search?q=hola%20t%C3%BA", good.target)
+        listOf("http://8.8.8.8:8737/j/abcDEF123/api/state", "http://127.0.0.1:8737/j/abcDEF123/api/state", "http://192.168.1.999:8737/j/abcDEF123/api/state",
+            "http://192.168.1.20:80/j/abcDEF123/api/state", "https://192.168.1.20:8737/j/abcDEF123/api/state", "http://192.168.1.20:8737/admin",
+            "http://192.168.1.20:8737/j/abcDEF123/api/state\r\nX: 1", "").forEach { assertNull(it, JamGuestUrl.parse(it)) }
+    }
     @Test fun packetsSurviveAnyFraming() {
         val big = ByteArray(40_000) { it.toByte() }
         val stream = Mqtt.publish("a/q", big, false) + Mqtt.publish("a/s", byteArrayOf(1, 2), true) + byteArrayOf(0xD0.toByte(), 0)

@@ -6,7 +6,10 @@ import {
   DEFAULT_ACCENT,
   accentInk,
 } from "../core/appearance";
-import { ShieldCheck, Palette, Sparkles, Check, Lock, Hand, Volume2 } from "lucide-react";
+import { AnimatePresence } from "framer-motion";
+import { AccentMixer } from "./AccentMixer";
+import { Unfold } from "./Unfold";
+import { Plus, ShieldCheck, Palette, Sparkles, Check, Lock, Hand, Volume2 } from "lucide-react";
 import { Audio, isNative } from "../native";
 
 /** On by default (native side); the switch only reflects and changes the stored native preference. */
@@ -112,6 +115,14 @@ export function useAppearance() {
   };
   return { accent, glows, choose, toggle };
 }
+const PRESETS = [
+  ["Amatista", DEFAULT_ACCENT],
+  ["Menta", "#7BE2BB"],
+  ["Ámbar", "#F9C66C"],
+  ["Rosa", "#F49CC8"],
+  ["Azul", "#8CBFFF"],
+  ["Blanco", "#FFFFFF"],
+] as const;
 export function AppearanceSettings({
   appearance,
   notify,
@@ -119,12 +130,12 @@ export function AppearanceSettings({
   appearance: ReturnType<typeof useAppearance>;
   notify: (message: string, kind?: "info" | "success" | "error") => void;
 }) {
-  const [draft, setDraft] = useState(appearance.accent);
+  const [mixing, setMixing] = useState(false);
+  const own = !PRESETS.some(([, color]) => color === appearance.accent);
   const lock = useLockVisualizer();
   const seekLock = useSeekLock();
   const evenVolume = useEvenVolume();
   const pocket = usePocketGuard();
-  useEffect(() => setDraft(appearance.accent), [appearance.accent]);
   const save = async (color: string) => {
     try {
       await appearance.choose(color);
@@ -152,14 +163,7 @@ export function AppearanceSettings({
         role="group"
         aria-label="Colores de acento"
       >
-        {[
-          ["Amatista", DEFAULT_ACCENT],
-          ["Menta", "#7BE2BB"],
-          ["Ámbar", "#F9C66C"],
-          ["Rosa", "#F49CC8"],
-          ["Azul", "#8CBFFF"],
-          ["Blanco", "#FFFFFF"],
-        ].map(([name, color]) => (
+        {PRESETS.map(([name, color]) => (
           <button
             key={name}
             className="accent-swatch"
@@ -171,23 +175,23 @@ export function AppearanceSettings({
             {appearance.accent === color && <Check size={20} />}
           </button>
         ))}
-      </div>
-      <div className="custom-accent">
-        <label htmlFor="custom-accent">Color personalizado</label>
-        <input
-          type="color"
-          id="custom-accent"
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-        />
         <button
-          className="button secondary"
-          onClick={() => void save(draft)}
-          disabled={draft === appearance.accent}
+          className="accent-swatch accent-more"
+          aria-label="Otro color"
+          aria-expanded={mixing}
+          aria-pressed={own}
+          onClick={() => setMixing(!mixing)}
         >
-          Aplicar
+          {own ? <Check size={20} /> : <Plus size={20} />}
         </button>
       </div>
+      <AnimatePresence initial={false}>
+        {mixing && (
+          <Unfold key="mix">
+            <AccentMixer color={appearance.accent} onPick={(color) => void save(color)} />
+          </Unfold>
+        )}
+      </AnimatePresence>
       <label className="glow-option">
         <Sparkles size={20} />
         <span>

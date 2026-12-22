@@ -10,7 +10,25 @@ Léelo primero si continúas MURMUR en otra PC u otra sesión. El detalle técni
 - No escribir contraseñas en formularios. Las sesiones de YouTube Music y Spotify las inicia él en el teléfono.
 - No inventar resultados: lo probado en el teléfono se dice como probado, y lo demás como no verificado.
 
-## Estado actual: 2.24.0 (code 48)
+## Estado actual: 2.25.0 (code 50)
+- **Entrar a una JAM desde la app** (`src/core/jamGuest.ts`, `src/components/JamGuest.tsx`): botón JAM en la barra de arriba → escanear el código (cámara propia, `jsqr`), pegar el enlace o abrirlo. Habla el mismo protocolo que la página web por los servidores MQTT públicos; en la misma red sin internet va por `Jam.guestRequest`. Al entrar se pausa lo propio, y guardar una canción la deja en la biblioteca de ese teléfono. La página web ofrece «Abrir en MURMUR».
+- **Conectar cuentas en la bienvenida** (`src/core/accounts.ts`): la bienvenida y Opciones comparten el mismo trabajo (abrir, esperar, importar, error), así que no pueden comportarse distinto. La ventana de sesión (`LoginSheet.kt`) se cierra sola en cuanto hay sesión.
+- **Componentes propios** (`OwnControls.kt`): barra de canción, avisos y ventana de sesión hechos en casa; fuera `SeekBar`, `Toast`, `Dialog` con título, selector de color, `<select>` y la barra de volumen del sistema.
+- **Se pausaba sola** (cuatro causas, encontradas leyendo el código): una siguiente que no abría pausaba todo (`goOnWithout`); la cola nativa vacía al terminar una canción (`advanceNative`); el final de una canción de Spotify Web que no se avisaba (`endTold`); y errores de fuente o falta de señal al abrir, que ahora buscan otra versión o esperan la señal.
+- **Hallado en el teléfono:** «Salir de la JAM» volvía a entrar sola si se había abierto por enlace (la hoja que se cierra ya no cambia: `useIsPresent` en `JamPanel`), y el foco inicial de las hojas cerraba el teclado del nombre.
+- **Sin comprobar en un teléfono:** la lectura del código con la cámara (el permiso sí se pide) y las cuatro causas de pausa, que no se reprodujeron.
+- **Tocar una canción de la cola** descarta las de en medio y carga nuevas; se quedan las que añadió una persona (`jamGuest`, `userQueued`), en la app y en la JAM.
+- **Probar la JAM sin otro teléfono:** `node scripts/dev/jam-falsa.mjs` hace de anfitrión por los servidores reales y escribe el enlace.
+- **Vite ya no vigila `android/`:** el servidor de vista previa bloqueaba carpetas y Gradle fallaba con «Permission denied».
+
+### 2.24.1 (code 49, sin publicar aparte: va dentro de la 2.25.0)
+- **«Ok MURMUR» responde al momento.** El detector confirma la frase en cuanto salta (`FIRST_LOOK`) y otra vez a los 0.4 s si era pronto (`LAST_LOOK`); las dos transcripciones de `WakeCheck` corren a la vez. Medido en el MTN-NX3 con voces sintetizadas: de 0.73 s a 0.29 s de mediana a distancia normal.
+- **El micrófono ya no se suelta** (`WakeCommand.kt`): la misma grabación sigue y se pasa por una tubería al reconocedor de Google (`EXTRA_AUDIO_SOURCE`, Android 13+), así que se puede decir «Ok MURMUR, pon…» de corrido. Con audio propio, Google entrega el texto final como último parcial y `onResults` llega vacío. Abrir una sesión justo después de cerrar otra da error 11: se esperan 250 ms y el audio queda guardado. Con otro reconocedor o sin internet sigue el camino anterior.
+- **Pitido** (`ListeningCue.kt`): sale por el canal del asistente, que sigue el volumen de la música. Antes iba por el de sistema y con el teléfono en silencio no sonaba.
+- **Medir la voz sin tocar la MURMUR del dueño:** compilar con `-PtestSuffix=.bench`, instalar al lado y `adb shell am instrument -w -e step synth|run|hits|whole|command com.personal.murmur.bench/com.personal.murmur.BenchInstrumentation`. No usa el micrófono ni suena. `whole` mide el pitido y la orden; `run`, aciertos y falsos. Desinstalar al terminar.
+- **JAM:** el botón de reproducir sale solo con el cursor, centrado en la carátula.
+
+### 2.24.0 (code 48)
 - **JAM, el DJ toca y suena**: tocar una canción (resultados o cola) la reproduce si el invitado es DJ; los demás solo añaden. La app avisa a la página con `play: 1` en el estado; sin eso (apps viejas) la página se comporta como antes.
 - **JAM, búsqueda** (`src/core/jamSearch.ts`): `rankSearch` reconoce al artista aunque venga mal escrito («505 artic»), pone primero lo suyo, endereza las subidas con título y artista invertidos y manda al final covers, karaokes, aceleradas y en vivo que nadie pidió. Si a Spotify le faltó la canción por el error de escritura, `correctedSearch` pregunta otra vez. Antes se alternaban las tres fuentes por turnos sin comparar.
 - **Cola de 30** (`QUEUE_MIN` en `continuation.ts`): siempre al menos 30 canciones afines por delante.

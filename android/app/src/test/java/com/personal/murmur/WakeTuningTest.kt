@@ -24,6 +24,15 @@ class WakeTuningTest {
         assertFalse(WakePhrase.beatsLookalikes(listOf("ok mamá")))
     }
 
+    @Test fun theRequestLosesThePhraseInFrontAndKeepsItsAccents() {
+        assertEquals("pausa la música", WakePhrase.withoutPhrase("Ok Murmur, pausa la música"))
+        assertEquals("pausa la música", WakePhrase.withoutPhrase("Mormón pausa la música\nmurmur pausa la música"))
+        assertEquals("Pon algo de Caifanes\npon algo de caimanes", WakePhrase.withoutPhrase("Pon algo de Caifanes\npon algo de caimanes"))
+        assertEquals("pon murmuro de agua", WakePhrase.withoutPhrase("pon murmuro de agua"))
+        assertEquals("muriendo de amor", WakePhrase.withoutPhrase("muriendo de amor"))
+        for (only in listOf("ok murmur", "Murmur", "mur", "", "  ", null)) assertEquals(null, WakePhrase.withoutPhrase(only))
+    }
+
     private fun frame(amplitude: Int) = ShortArray(WakeDetector.FRAME) { (if (it % 2 == 0) amplitude else -amplitude).toShort() }
 
     @Test fun aFarVoiceIsHeardAndBroughtUp() {

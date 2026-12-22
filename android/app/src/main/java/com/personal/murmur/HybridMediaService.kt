@@ -72,6 +72,9 @@ class HybridMediaService : MediaLibraryService() {
         /** A dropped connection is waited for this long before MURMUR asks for help. */
         private const val LEAVING_WEB_MS = 6_000L
         const val NETWORK_WAIT_MS = 600_000L
+        /** How long the web layer has to play a failed song from another source before the next one goes on. */
+        const val WEB_ANSWER_MS = 25_000L
+        const val MAX_UNOPENED = 4
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val handler = Handler(Looper.getMainLooper())
@@ -317,16 +320,59 @@ class HybridMediaService : MediaLibraryService() {
         setUpcoming(playable.drop(first).map{it.value})
         advanceNative()
     }
-    fun advanceNative() {
+    fun advanceNative() = advanceNative(ended = false)
+    /** [ended]: the song finished by itself, so whatever happens next must not be silence. */
+    private fun advanceNative(ended: Boolean) {
         val next = upcoming.firstOrNull() ?: run {
+            // Nothing handed over yet: the queue lives in the web layer, which also finds more music.
+            if (NativeEvents.plugin != null) {
+                if (ended) emitEnded() else NativeEvents.emit("onRequestNext")
+                return
+            }
             PlaybackRequests.next()
             pausePlayback()
             return
         }
-        switchNative(next, forward = true)
+        switchNative(next, forward = true, ended = ended)
+    }
+    private fun emitEnded() = NativeEvents.emit("onTrackEnded", JSObject().put("trackId", track?.optString("id"))
+        .put("queueId", track?.optString("queueId")))
+
+    /** Songs in a row that would not open. */
+    private var unopened = 0
+    /**
+     * The next song could not be opened. Pausing there left the music stopped «after certain songs»:
+     * that song becomes the current one and either waits for the signal or is handed to the web layer,
+     * which plays it from its other source. If nobody answers, the one after it plays.
+     */
+    private fun goOnWithout(target: JSONObject, code: String?, reason: String) {
+        val spotify = target.optString("source") == "spotify"
+        if (upcoming.isNotEmpty()) upcoming.removeAt(0)
+        pausePlayback()
+        if (spotifyActive && !spotify) { leaveSpotify(); sessionPlayer(primaryPlayer) }
+        remember(target)
+        track = target
+        val ticket = PlaybackRequests.snapshot()
+        val identity = entryIdentity(target)
+        emitNativeTrack(target, prepared = false)
+        if (!spotify && code == "AUDIO_NETWORK") { waitForNetwork(target, 0, ticket, false); return }
+        NativeEvents.emit(if (spotify) "onSpotifyEngineError" else "onTrackError",
+            JSObject().put("trackId", target.optString("id")).put("queueId", target.optString("queueId"))
+                .put("code", code ?: "AUDIO_UNAVAILABLE").put("message", reason))
+        val web = NativeEvents.plugin != null
+        // YouTube asking to wait: the web layer tries again later; running through the queue would not help.
+        if ((web && code == "AUDIO_RATE_LIMIT") || ++unopened > MAX_UNOPENED) { unopened = 0; return }
+        scope.launch {
+            val awake = runCatching { getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "murmur:next").apply { acquire(WEB_ANSWER_MS + 5_000) } }.getOrNull()
+            try {
+                delay(if (web) WEB_ANSWER_MS else 300L)
+                if (PlaybackRequests.isCurrent(ticket) && identity == entryIdentity(track) && upcoming.isNotEmpty()) advanceNative(ended = true)
+            } finally { runCatching { if (awake?.isHeld == true) awake.release() } }
+        }
     }
 
-    private fun switchNative(target: JSONObject, forward: Boolean) {
+    private fun switchNative(target: JSONObject, forward: Boolean, ended: Boolean = false) {
         val ticket = PlaybackRequests.next()
         beginSelection(ticket)
         val from = entryIdentity(track)
@@ -351,7 +397,7 @@ class HybridMediaService : MediaLibraryService() {
                     // The queue changed while this track was resolving (an addition, a reorder).
                     // If the outgoing track already finished, continue with the new next entry
                     // instead of staying silent.
-                    if (forward && !spotifyActive && primaryPlayer.playbackState == Player.STATE_ENDED) advanceNative()
+                    if (forward && (ended || !spotifyActive && primaryPlayer.playbackState == Player.STATE_ENDED)) advanceNative(ended = true)
                     return@launch
                 }
                 if (forward) upcoming.removeAt(0)
@@ -361,7 +407,7 @@ class HybridMediaService : MediaLibraryService() {
                 }
                 if (spotify) playIntegrated(target, playback == "web", rememberTrack = forward)
                 else playSources(sources, target, rememberTrack = forward)
-                if (PlaybackRequests.isCurrent(ticket) && key == entryIdentity(track)) emitNativeTrack(target)
+                if (PlaybackRequests.isCurrent(ticket) && key == entryIdentity(track)) { unopened = 0; emitNativeTrack(target) }
             } catch (failure: Exception) {
                 if (!PlaybackRequests.isCurrent(ticket) || failure is CancellationException) return@launch
                 val reason = (failure as? ProviderFailure)?.message
@@ -371,10 +417,11 @@ class HybridMediaService : MediaLibraryService() {
                     NativeEvents.emit(if (spotify) "onSpotifyEngineError" else "onTrackError",
                         JSObject().put("trackId", target.optString("id")).put("queueId", target.optString("queueId"))
                             .put("code", (failure as? ProviderFailure)?.code).put("message", reason))
-                } else {
-                    pausePlayback()
+                } else if (!forward) {
+                    // The previous song does not open: the one that plays goes on.
                     NativeEvents.emit("onPlaybackNotice", JSObject().put("message", reason))
-                }
+                } else if (key == entryIdentity(upcoming.firstOrNull())) goOnWithout(target, (failure as? ProviderFailure)?.code, reason)
+                else advanceNative(ended = true)
             } finally {
                 finishSelection(ticket)
                 updateMediaButtons()
@@ -946,12 +993,10 @@ class HybridMediaService : MediaLibraryService() {
         NativeEvents.emit("onSleepTimerFinished", JSObject().put("reason", "track_end"))
         return true
     }
-    private fun spotifyTrackEnded() { if (!finishSleepAtTrackEnd()) advanceNative() }
+    private fun spotifyTrackEnded() { if (!finishSleepAtTrackEnd()) advanceNative(ended = true) }
     private fun advanceAfterEnd() {
         if (finishSleepAtTrackEnd()) return
-        if (upcoming.isNotEmpty()) advanceNative()
-        else NativeEvents.emit("onTrackEnded", JSObject().put("trackId", track?.optString("id"))
-            .put("queueId", track?.optString("queueId")))
+        if (upcoming.isNotEmpty()) advanceNative(ended = true) else emitEnded()
     }
 
     fun manualMix() {

@@ -41,11 +41,11 @@ export function momentFor(hour: number, weekday: number): Moment {
   const weekend = weekday === 0 || weekday === 6;
   if (hour >= 5 && hour < 11)
     return { key: "morning", title: "Para empezar el día", subtitle: "Energía para arrancar", request: "pon algo animado para empezar el dia", mood: "animado para empezar el dia" };
-  if (hour >= 11 && hour < 18)
+  if (hour >= 11 && hour < 19)
     return weekend
       ? { key: "weekend", title: "Para el fin de semana", subtitle: "Buena vibra", request: "pon algo alegre para el fin de semana", mood: "alegre para el fin de semana" }
       : { key: "focus", title: "Para concentrarte", subtitle: "Sin distracciones", request: "pon algo para concentrarme", mood: "concentrarme" };
-  if (hour >= 18 && hour < 23)
+  if (hour >= 19 && hour < 23)
     return { key: "evening", title: "Para la noche", subtitle: "Para bajar el ritmo", request: "pon algo tranquilo para la noche", mood: "tranquilo para la noche" };
   return { key: "late", title: "Para desvelarte", subtitle: "Suave, de madrugada", request: "pon algo relajado para dormir", mood: "relajado para dormir" };
 }

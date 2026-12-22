@@ -105,3 +105,38 @@ it("reports absent protected-media support without requesting a token or loading
   expect(r.scripts).toEqual([]);
   expect(r.tokens).toEqual([]);
 });
+const at = (uri, paused, position, duration = 200000) => ({
+  paused, position, duration, track_window: { current_track: { uri, name: "S", artists: [] } },
+});
+async function sdk() {
+  const r = await runtime();
+  let now = 1000;
+  r.context.Date = { now: () => now };
+  r.context.onSpotifyWebPlaybackSDKReady();
+  return { ...r, state: (s) => { r.handlers.player_state_changed(s); return r.events.at(-1); }, wait: (ms) => (now += ms) };
+}
+it("finds the end of the song even when the phone slept through its last seconds", async () => {
+  const r = await sdk();
+  r.state(at("spotify:track:a", false, 180000));
+  r.wait(21000);
+  expect(r.state(at("spotify:track:a", true, 0)).ended).toBe(true);
+  // The SDK repeats it: a first report that got lost is not the end of the music.
+  expect(r.state(at("spotify:track:a", true, 0)).ended).toBe(true);
+  // The same song again is not its end.
+  await r.context.command("activate");
+  expect(r.state(at("spotify:track:a", true, 0)).ended).toBe(false);
+});
+it("does not take a pause or a jump to the start for the end", async () => {
+  const r = await sdk();
+  r.state(at("spotify:track:a", false, 90000));
+  r.wait(1000);
+  expect(r.state(at("spotify:track:a", true, 0)).ended).toBe(false);
+  r.state(at("spotify:track:a", false, 199000));
+  expect(r.state(at("spotify:track:a", true, 199500)).ended).toBe(false);
+});
+it("ends MURMUR's song when Spotify goes on with one of its own", async () => {
+  const r = await sdk();
+  r.state(at("spotify:track:a", false, 199000));
+  r.wait(1000);
+  expect(r.state(at("spotify:track:other", false, 0))).toMatchObject({ ended: true, uri: "spotify:track:a" });
+});

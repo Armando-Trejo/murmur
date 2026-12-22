@@ -24,6 +24,8 @@ class WakeDetector(
     private val level = WakeLevel()
     private var frames = 0
     private var verifyAt = -1
+    private var spottedAt = 0
+    private var firstLook = false
     private var quietUntil = 0
 
     /** True while nothing is being decoded or checked: a good moment to reopen the microphone. */
@@ -48,16 +50,32 @@ class WakeDetector(
         } else {
             preroll.addLast(chunk); if (preroll.size > PREROLL) preroll.removeFirst()
         }
-        // The spotter fired: let the phrase finish (0.4 s), then confirm it with an open transcription.
-        if (spotted && verifyAt < 0 && frames >= quietUntil) verifyAt = frames + 4
+        // The spotter fired: confirm it with an open transcription as soon as possible, and once more
+        // when the phrase has surely ended (0.4 s) if the first look came too early.
+        if (spotted && verifyAt < 0 && frames >= quietUntil) { spottedAt = frames; verifyAt = frames + FIRST_LOOK; firstLook = true }
         if (verifyAt !in 0..frames) return false
-        verifyAt = -1
-        recognizer.reset(); hangover = 0; preroll.clear()
         // Over music or from far away the voiceprint comes out blurred: a little more leeway.
         val confirmed = verify(recent.toList(), overMusic || level.gain > 2.5)
+        if (!confirmed && firstLook) { firstLook = false; verifyAt = spottedAt + LAST_LOOK; return false }
+        verifyAt = -1
+        recognizer.reset(); hangover = 0; preroll.clear()
         // A refused near-miss must not stop the person who repeats it right away.
         quietUntil = frames + if (confirmed) 30 else 8
         return confirmed
+    }
+
+    /** What was heard from the moment the phrase was spotted: the request may already be in it. */
+    fun sinceSpotted(): List<ShortArray> = recent.takeLast((frames - spottedAt + 1).coerceIn(1, recent.size))
+
+    /** A frame brought up like the detector's own, for the request that follows the phrase. */
+    fun raised(buffer: ShortArray, read: Int, overMusic: Boolean): ShortArray {
+        level.measure(buffer, read, overMusic)
+        return level.amplified(buffer, read)
+    }
+
+    /** Back to waiting for the phrase after a request: nothing of it counts. */
+    fun restart() {
+        recognizer.reset(); preroll.clear(); recent.clear(); hangover = 0; verifyAt = -1; quietUntil = frames + 8
     }
 
     private fun feed(samples: ShortArray): Boolean =
@@ -77,6 +95,8 @@ class WakeDetector(
         private const val HANGOVER = 12
         private const val PREROLL = 6
         private const val RECENT = 25
+        private const val FIRST_LOOK = 0
+        private const val LAST_LOOK = 4
     }
 }
 

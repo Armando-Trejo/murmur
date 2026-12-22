@@ -30,6 +30,19 @@ object WakePhrase {
     fun beatsLookalikes(transcription: List<String>) =
         clearOk.containsMatchIn(YouTubeMusicPages.normalize(transcription.joinToString(" ")))
 
+    /** How the recognizer may write the phrase, or its tail, at the start of a request. */
+    private val leading = Regex("^\\W*(?:(?:ok|okey|okay|oye|o que)\\W+)?(?:mur\\W*mur[aeo]?|mor\\W*mur[aeo]?|mormon|mur)(?:\\W+|$)")
+
+    /**
+     * The request without "Ok MURMUR" in front: the alternatives, one per line, that still say
+     * something. Null when there is only the phrase.
+     */
+    fun withoutPhrase(text: String?): String? = text?.split('\n')?.map { line ->
+        // Letter by letter, so positions match and the request keeps its accents.
+        val plain = String(CharArray(line.length) { i -> java.text.Normalizer.normalize(line[i].toString(), java.text.Normalizer.Form.NFD)[0].lowercaseChar() })
+        line.substring(leading.find(plain)?.range?.last?.plus(1) ?: 0).trim()
+    }?.filter { it.isNotBlank() }?.distinct()?.joinToString("\n")?.takeIf { it.isNotBlank() }
+
     /** Spotter vocabulary: the phrase as Vosk spells it, a few look-alikes so near misses land elsewhere, and [unk]. */
     val grammar: List<String> = listOf(
         "ok murmur", "okey murmur", "okay murmur", "o que murmura", "o que murmuro",

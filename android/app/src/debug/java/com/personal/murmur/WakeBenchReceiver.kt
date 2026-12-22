@@ -29,11 +29,14 @@ class WakeBenchReceiver : BroadcastReceiver() {
         val app = context.applicationContext
         val step = intent.getStringExtra("step")
         // The work outlasts a broadcast; MURMUR is open while it runs, so the process stays.
-        Thread {
-            try {
-                if (step == "synth") synth(app) else run(app)
-            } catch (e: Throwable) { Log.e(TAG, "bench failed", e) }
-        }.start()
+        Thread { work(app, step) }.start()
+    }
+
+    /** Also run by [BenchInstrumentation], which Android neither freezes nor needs on screen. */
+    internal fun work(context: Context, step: String?) {
+        try {
+            if (step == "synth") synth(context) else run(context, step == "hits")
+        } catch (e: Throwable) { Log.e(TAG, "bench failed", e) }
     }
 
     private fun folder(context: Context) = File(context.filesDir, "bench").apply { mkdirs() }
@@ -79,7 +82,7 @@ class WakeBenchReceiver : BroadcastReceiver() {
     }
 
     /** PCM16 mono WAV resampled to 16 kHz. */
-    private fun read(file: File): DoubleArray {
+    internal fun read(file: File): DoubleArray {
         val bytes = file.readBytes()
         val data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val rate = data.getInt(24)
@@ -105,7 +108,7 @@ class WakeBenchReceiver : BroadcastReceiver() {
         val voiced = speech.filter { kotlin.math.abs(it) > 300 }
         val rms = sqrt(voiced.sumOf { it * it } / maxOf(1, voiced.size))
         val scale = scene.speechRms / maxOf(1.0, rms)
-        val lead = 16000
+        val lead = LEAD
         val out = DoubleArray(lead + speech.size + 24000)
         for (i in speech.indices) out[lead + i] += speech[i] * scale
         if (scene.echo) {
@@ -124,7 +127,7 @@ class WakeBenchReceiver : BroadcastReceiver() {
         return ShortArray(out.size) { out[it].toInt().coerceIn(-32768, 32767).toShort() }
     }
 
-    private fun run(context: Context) {
+    private fun run(context: Context, onlyHits: Boolean) {
         val model = Model(WakeWordModel.directory(context).absolutePath)
         val report = StringBuilder()
         val scenes = listOf(
@@ -135,9 +138,10 @@ class WakeBenchReceiver : BroadcastReceiver() {
             Scene("muylejos", 220.0, 45.0, true),
             Scene("ruido", 1800.0, 450.0, false),
         )
-        val files = folder(context).listFiles { f -> f.name.endsWith(".wav") && f.length() > 1000 }!!.sortedBy { it.name }
+        val files = folder(context).listFiles { f -> f.name.endsWith(".wav") && (!onlyHits || f.name.startsWith("pos_es")) && f.length() > 1000 }!!.sortedBy { it.name }
         val hits = HashMap<String, IntArray>()
         val checkMs = mutableListOf<Long>()
+        val delays = HashMap<String, MutableList<Long>>()
         for ((n, file) in files.withIndex()) {
             val speech = read(file)
             val positive = file.name.startsWith("pos_")
@@ -145,11 +149,15 @@ class WakeBenchReceiver : BroadcastReceiver() {
             val phrase = (if (positive) POSITIVES else NEGATIVES)[file.nameWithoutExtension.substringAfterLast('_').toInt()]
             for (scene in use) {
                 val audio = render(speech, scene, n)
+                // Where the voice itself ends: what the person feels is counted from here.
+                val spokenUntil = LEAD + speech.indexOfLast { kotlin.math.abs(it) > 600 }
+                var lastCheck = 0L
                 var checked: String? = null
                 val detector = WakeDetector(model) { recent, _ ->
                     val started = android.os.SystemClock.elapsedRealtime()
                     val ok = WakeCheck.passes(model, recent)
-                    checkMs += android.os.SystemClock.elapsedRealtime() - started
+                    lastCheck = android.os.SystemClock.elapsedRealtime() - started
+                    checkMs += lastCheck
                     if (checked == null || ok) {
                         val open = Recognizer(model, 16000f)
                         val parts = mutableListOf<String>()
@@ -163,7 +171,10 @@ class WakeBenchReceiver : BroadcastReceiver() {
                 var woke = false
                 var offset = 0
                 while (offset + WakeDetector.FRAME <= audio.size) {
-                    if (detector.accept(audio.copyOfRange(offset, offset + WakeDetector.FRAME), WakeDetector.FRAME, false)) woke = true
+                    if (detector.accept(audio.copyOfRange(offset, offset + WakeDetector.FRAME), WakeDetector.FRAME, false) && !woke) {
+                        woke = true
+                        if (positive) delays.getOrPut(scene.name) { mutableListOf() } += (offset + WakeDetector.FRAME - spokenUntil) / 16L + lastCheck
+                    }
                     offset += WakeDetector.FRAME
                 }
                 detector.close()
@@ -181,14 +192,18 @@ class WakeBenchReceiver : BroadcastReceiver() {
         val summary = hits.toSortedMap().entries.joinToString("\n") { (k, v) ->
             String.format(Locale.ROOT, "%-14s %4d/%4d activaciones (%.0f%%) · el detector disparó %d", k, v[1], v[0], 100.0 * v[1] / v[0], v[2])
         }
+        val wait = delays.toSortedMap().entries.joinToString("\n") { (k, v) ->
+            v.sort(); String.format(Locale.ROOT, "espera %-9s mediana %4d ms · p90 %4d ms", k, v[v.size / 2], v[v.size * 9 / 10])
+        }
         val median = checkMs.sorted().getOrNull(checkMs.size / 2) ?: 0L
-        File(folder(context), "result.txt").writeText(summary + "\nsegunda comprobación: mediana $median ms\n\n" + report)
+        File(folder(context), "result.txt").writeText(summary + "\n" + wait + "\nsegunda comprobación: mediana $median ms\n\n" + report)
         model.close()
-        Log.i(TAG, "bench run done\n$summary")
+        Log.i(TAG, "bench run done\n$summary\n$wait\ncheck $median ms")
     }
 
     companion object {
         private const val TAG = "MURMURBENCH"
+        private const val LEAD = 16000
         private val POSITIVES = listOf("Ok murmur", "Okey murmur", "Ok, murmur", "Okay murmur")
         private val NEGATIVES = listOf(
             "Ok", "Ok Google", "Okey mamá, ya voy", "Ok, muy bien, nos vemos", "O qué más da", "El murmullo del agua",

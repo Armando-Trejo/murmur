@@ -1,9 +1,6 @@
 package com.personal.murmur
 
-import android.app.Dialog
-import android.graphics.Color
 import android.webkit.*
-import android.widget.*
 import com.getcapacitor.*
 import com.getcapacitor.annotation.CapacitorPlugin
 import kotlinx.coroutines.*
@@ -25,9 +22,7 @@ class AuthBridgePlugin : Plugin() {
     private val engineAuth by lazy { com.personal.murmur.spotify.SpotifyEngineAuthorization(context) }
     private var engineServer: LoopbackOAuthServer?=null
     private var oauthServer: LoopbackOAuthServer? = null
-    private var loginDialog: Dialog? = null
-    private var loginView: WebView? = null
-    private var loginCall: PluginCall? = null
+    private var loginDialog: LoginSheet? = null
     private fun async(call: PluginCall, block: suspend () -> JSObject) { scope.launch { try { call.resolve(block()) } catch (e: ProviderFailure) { if(e.provider=="youtube"&&e.operation!="public_music")prefs.edit().putBoolean("youtube_verified",false).apply(); call.reject(e.message ?: "Acceso denegado", e.code, JSObject().put("status", e.status).put("provider", e.provider).put("operation", e.operation)) } catch (e: java.io.IOException) { call.reject("No se pudo contactar con el servicio. Revisa la conexión e intenta nuevamente.", "NETWORK_ERROR") } catch (e: Exception) { call.reject(e.message ?: "No se pudo conectar") } } }
     @PluginMethod fun status(call: PluginCall) { call.resolve(connectionStatus()) }
     private fun connectionStatus(): JSObject {
@@ -121,34 +116,14 @@ class AuthBridgePlugin : Plugin() {
         if (provider !in listOf("spotify", "youtube")) return call.reject("Proveedor inválido")
         activity.runOnUiThread {
             if (loginDialog != null) { call.reject("Ya hay un inicio de sesión abierto"); return@runOnUiThread }
-            val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar); loginDialog = dialog; loginCall = call
-            val layout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); setPadding(12, 28, 12, 8) }
-            val hint = TextView(activity).apply { text = "Inicia sesión en ${if (provider == "spotify") "accounts.spotify.com" else "music.youtube.com"}. La sesión se guardará cifrada en este dispositivo."; setTextColor(Color.WHITE); setPadding(16, 12, 16, 12) }
-            val browser = WebView(activity); loginView = browser; browser.settings.javaScriptEnabled = true; browser.settings.domStorageEnabled = true; browser.settings.allowFileAccess = false; browser.settings.allowContentAccess = false; browser.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            val manager = CookieManager.getInstance(); manager.setAcceptCookie(true); manager.setAcceptThirdPartyCookies(browser, true)
-            browser.webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean { val uri = request.url; val host = uri.host ?: return true; val allowed = if (provider == "spotify") host == "spotify.com" || host.endsWith(".spotify.com") || host == "google.com" || host.endsWith(".google.com") || host == "appleid.apple.com" else host == "youtube.com" || host.endsWith(".youtube.com") || host == "google.com" || host.endsWith(".google.com"); return uri.scheme != "https" || !allowed }
-            }
-            val save = Button(activity).apply { text = "He iniciado sesión · Guardar conexión"; setOnClickListener {
-                val cookie = manager.getCookie(if (provider == "spotify") "https://open.spotify.com" else "https://music.youtube.com") ?: ""
-                val keys = if (provider == "spotify") listOf("sp_dc") else listOf("SAPISID","__Secure-3PAPISID")
-                if (!cookie.split(';').any { item -> keys.any{item.trim().startsWith("$it=")} }) { hint.text = "No se detectó la sesión. Completa el acceso. El proveedor puede bloquear navegadores integrados."; return@setOnClickListener }
-                if(provider=="youtube") {
-                    if(android.net.Uri.parse(browser.url).host!="music.youtube.com"){hint.text="Vuelve a YouTube Music, espera a que cargue y pulsa Guardar conexión.";browser.loadUrl("https://music.youtube.com/");return@setOnClickListener}
-                    browser.evaluateJavascript(YouTubeSessionConfiguration.SCRIPT){raw ->
-                        try {
-                            val config=YouTubeSessionConfiguration.fromJavascript(raw)
-                            prefs.edit().putString("youtube_cookie",cookie).putString("youtube_config",config.toString()).putLong("youtube_revision",prefs.getLong("youtube_revision",0)+1).putBoolean("youtube_verified",false).apply()
-                            youtubeReader=null;manager.flush();loginCall=null;dialog.dismiss();call.resolve(JSObject().put("connected",false).put("sessionStored",true))
-                        }catch(failure:Exception){hint.text=failure.message ?: "Espera a que termine de cargar YouTube Music y vuelve a guardar."}
-                    };return@setOnClickListener
-                }
-                prefs.edit().putString(provider + "_cookie", cookie).putBoolean(provider + "_verified", false).apply(); prefs.edit().putLong("spotify_revision",prefs.getLong("spotify_revision",0)+1).apply(); spotify.clearToken(); manager.flush(); loginCall = null; dialog.dismiss(); call.resolve(JSObject().put("connected", false).put("sessionStored", true))
-            } }
-            val close = Button(activity).apply { text = "Cancelar"; setOnClickListener { dialog.cancel() } }
-            layout.addView(hint); layout.addView(browser, LinearLayout.LayoutParams(-1, 0, 1f)); layout.addView(save); layout.addView(close); dialog.setContentView(layout)
-            dialog.setOnDismissListener { loginCall?.reject("Inicio de sesión cancelado"); loginCall = null; loginDialog = null; loginView?.destroy(); loginView = null }
-            dialog.show(); browser.loadUrl(if (provider == "spotify") "https://accounts.spotify.com/login" else "https://music.youtube.com")
+            loginDialog = LoginSheet(activity, provider, onSession = { cookie, config ->
+                prefs.edit().putString(provider + "_cookie", cookie).putBoolean(provider + "_verified", false)
+                    .putLong(provider + "_revision", prefs.getLong(provider + "_revision", 0) + 1)
+                    .apply { if (config != null) putString("youtube_config", config.toString()) }.apply()
+                if (provider == "youtube") youtubeReader = null else spotify.clearToken()
+                loginDialog = null
+                call.resolve(JSObject().put("connected", false).put("sessionStored", true))
+            }, onCancel = { loginDialog = null; call.reject("Inicio de sesión cancelado") }).also { it.show() }
         }
     }
     private fun requestJson(request: Request, provider: String = "youtube", operation: String = "private_library"): JSONObject = NativeNetwork.client.newCall(request).execute().use { response ->

@@ -168,6 +168,10 @@ export async function anotherVersion(track: Pick<QueueItem, "title" | "artist" |
   if (!isNative) return;
   const query = [cleanTitle(track.title), creditedArtists(track.artist)[0] ?? track.artist].filter(Boolean).join(" ");
   const [songs, videos] = await Promise.allSettled([Auth.youtubeSongs({ query }), Audio.searchYouTube({ query })]);
+  // Without signal nobody knows whether there is another version: the song waits instead of being skipped.
+  if (songs.status === "rejected" && videos.status === "rejected" &&
+      [songs.reason, videos.reason].some((e) => /^(NETWORK_ERROR|AUDIO_NETWORK)$/.test(e?.code ?? "")))
+    throw Object.assign(new Error("Sin conexión. La canción sigue en cuanto vuelva la señal."), { code: "AUDIO_NETWORK" });
   const candidates: (YouTubeSong & { said?: string })[] = [
     ...(songs.status === "fulfilled" ? songs.value.songs ?? [] : []),
     ...(videos.status === "fulfilled" ? videos.value.tracks ?? [] : []).flatMap((video) => {

@@ -104,6 +104,36 @@ class JamPlugin : Plugin() {
         call.resolve()
     }
 
+    /**
+     * The other side: this phone is a guest in someone's JAM on the same Wi-Fi or hotspot. The web layer
+     * cannot open plain http, so the request goes from here, and only to a JAM at a private address.
+     */
+    @PluginMethod fun guestRequest(call: PluginCall) {
+        val url = JamGuestUrl.parse(call.getString("url") ?: "") ?: return call.reject("Ese enlace no es de una JAM")
+        val guest = (call.getString("guest") ?: "").filter { it.code in 33..126 }.take(120)
+        val body = call.getString("body")?.toByteArray()
+        runCatching {
+            pool.execute {
+                runCatching {
+                    Socket().use { s ->
+                        s.connect(InetSocketAddress(url.ip, url.port), 5_000)
+                        s.soTimeout = 22_000
+                        val head = "${if (body == null) "GET" else "POST"} ${url.target} HTTP/1.1\r\nHost: ${url.ip}:${url.port}\r\nX-Jam-Guest: $guest\r\n" +
+                            "Connection: close\r\n" + (body?.let { "Content-Type: application/json\r\nContent-Length: ${it.size}\r\n" } ?: "") + "\r\n"
+                        s.getOutputStream().run { write(head.toByteArray(Charsets.ISO_8859_1)); body?.let { write(it) }; flush() }
+                        val input = BufferedInputStream(s.getInputStream())
+                        val status = readLine(input)?.split(" ")?.getOrNull(1)?.toIntOrNull() ?: error("Sin respuesta")
+                        while (!readLine(input).isNullOrEmpty()) { /* Headers: the answer ends when the phone closes. */ }
+                        val answer = ByteArrayOutputStream()
+                        val chunk = ByteArray(8192)
+                        while (answer.size() < MAX_ANSWER) { val n = input.read(chunk); if (n < 0) break; answer.write(chunk, 0, n) }
+                        JSObject().put("status", status).put("body", answer.toString("UTF-8"))
+                    }
+                }.onSuccess { call.resolve(it) }.onFailure { call.reject("No hay conexión con el teléfono de la JAM") }
+            }
+        }.onFailure { call.reject("No hay conexión con el teléfono de la JAM") }
+    }
+
     override fun handleOnDestroy() {
         runCatching { server?.close() }
         relay?.stop()
@@ -283,6 +313,21 @@ class JamPlugin : Plugin() {
     private companion object {
         val PORTS = listOf(8737, 8738, 8739, 8747)
         const val MAX_BODY = 32_000
+        const val MAX_ANSWER = 1_000_000
         const val CONTROL_WAIT_MS = 4_000L
+    }
+}
+
+/** An address of a JAM's API on a home network or hotspot, and nothing else. */
+internal data class JamGuestUrl(val ip: String, val port: Int, val target: String) {
+    companion object {
+        private val SHAPE = Regex("^http://(\\d{1,3}(?:\\.\\d{1,3}){3}):(\\d{4,5})(/j/[A-Za-z0-9_-]{6,64}/api/[a-z]{2,20}(?:\\?[!-~]{0,2000})?)$")
+        fun parse(url: String): JamGuestUrl? {
+            val (ip, port, target) = SHAPE.find(url)?.destructured ?: return null
+            val parts = ip.split('.').map { it.toInt() }
+            val nearby = parts.all { it < 256 } &&
+                (parts[0] == 10 || parts[0] == 192 && parts[1] == 168 || parts[0] == 172 && parts[1] in 16..31)
+            return if (nearby && port.toInt() in 1024..65535) JamGuestUrl(ip, port.toInt(), target) else null
+        }
     }
 }

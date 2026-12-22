@@ -13,7 +13,7 @@ export async function importYouTubeLibrary(
   for (let i = 0; i < playlists.length; i++) {
     const p = playlists[i];
     if (typeof p.id !== "string" || typeof p.title !== "string") continue;
-    progress(`Importando playlist ${i + 1} de ${playlists.length} de YouTube…`);
+    progress(`Importando playlist ${i + 1} de ${playlists.length}…`);
     try {
       const result = await Auth.youtubePlaylist({ id: p.id });
       if (!Array.isArray(result.tracks))

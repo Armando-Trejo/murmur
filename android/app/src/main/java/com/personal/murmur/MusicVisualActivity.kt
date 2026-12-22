@@ -2,7 +2,6 @@ package com.personal.murmur
 
 import android.animation.ValueAnimator
 import android.app.Activity
-import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.*
 import android.graphics.drawable.ColorDrawable
@@ -55,11 +54,10 @@ class MusicVisualActivity : Activity() {
     private lateinit var elapsed: TextView
     private lateinit var total: TextView
     private lateinit var play: TransportButton
-    private lateinit var timeline: SeekBar
+    private lateinit var timeline: ProgressTrack
     private var durationMs = 0L
     private var active = false
     private var entered = false
-    private var seeking = false
     /** Opciones › «Bloquear la barra en la pantalla musical»: the bar only shows progress. */
     private var seekLocked = false
     private var coverKey: String? = null
@@ -80,7 +78,7 @@ class MusicVisualActivity : Activity() {
     private fun showSeekLock() {
         val fixed = seekLocked || guarded
         // Locked: a plain progress line, no thumb to catch a stray touch.
-        timeline.thumbTintList = ColorStateList.valueOf(if (fixed) Color.TRANSPARENT else accent)
+        timeline.locked = fixed
         timeline.isEnabled = durationMs > 0 && !fixed
         timeline.contentDescription = if (fixed) "Posición de reproducción (bloqueada)" else "Posición de reproducción"
     }
@@ -126,8 +124,8 @@ class MusicVisualActivity : Activity() {
                 ?: (data?.optDouble("duration", 0.0)?.times(1000)?.toLong() ?: 0L)
             val fraction = if (durationMs > 0) (position.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
             timeline.isEnabled = durationMs > 0 && !seekLocked && !guarded
-            if (!seeking) {
-                timeline.progress = (fraction * 1000).roundToInt()
+            if (!timeline.seeking) {
+                timeline.fraction = fraction
                 elapsed.updateText(formatTime(position))
             }
             total.updateText(if (durationMs > 0) formatTime(durationMs) else "—:—")
@@ -248,26 +246,10 @@ class MusicVisualActivity : Activity() {
             letterSpacing = .2f
         }
         addView(artist, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
-        timeline = SeekBar(this@MusicVisualActivity).apply {
+        timeline = ProgressTrack(this@MusicVisualActivity, accent).apply {
             contentDescription = "Posición de reproducción"
-            max = 1000
-            progressTintList = ColorStateList.valueOf(accent)
-            progressBackgroundTintList = ColorStateList.valueOf(0xFF373340.toInt())
-            thumbTintList = ColorStateList.valueOf(accent)
-            setPadding(dp(6), 0, dp(6), 0)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(bar: SeekBar) { seeking = true }
-                override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
-                    if (fromUser) {
-                        elapsed.updateText(formatTime(durationMs * value / 1000))
-                        if (!seeking) seekTo(value)
-                    }
-                }
-                override fun onStopTrackingTouch(bar: SeekBar) {
-                    seeking = false
-                    seekTo(bar.progress)
-                }
-            })
+            onPreview = { elapsed.updateText(formatTime((durationMs * it).toLong())) }
+            onSeek = { seekTo(it) }
         }
         addView(timeline, LinearLayout.LayoutParams(-1, dp(48)))
         val times = LinearLayout(this@MusicVisualActivity)
@@ -325,9 +307,9 @@ class MusicVisualActivity : Activity() {
     private fun formatTime(ms: Long) = "%d:%02d".format(ms.coerceAtLeast(0) / 60000, ms.coerceAtLeast(0) / 1000 % 60)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 
-    private fun seekTo(progress: Int) {
+    private fun seekTo(fraction: Float) {
         if (durationMs <= 0) return
-        val position = durationMs * progress / 1000
+        val position = (durationMs * fraction).toLong()
         HybridMediaService.instance?.let {
             if (it.spotifyActive) it.seekIntegrated(position) else it.seekYouTube(position)
         }
@@ -347,7 +329,7 @@ class MusicVisualActivity : Activity() {
             handler.removeCallbacks(update)
             handler.post(update)
         } catch (_: IllegalStateException) {
-            Toast.makeText(this, "Vuelve a MURMUR para recargar esta canción.", Toast.LENGTH_LONG).show()
+            Notice.show(findViewById(android.R.id.content), "Vuelve a MURMUR para recargar esta canción.")
         }
     }
 

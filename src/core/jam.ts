@@ -250,7 +250,7 @@ async function handle(request: JamRequest): Promise<{ status: number; body: unkn
       if (!isDj(guest.id)) return { status: 403, body: { error: NOT_DJ } };
       if (Date.now() - request.at >= PLAY_WITHIN) return { status: 409, body: { error: "El teléfono tardó en responder. Tócala otra vez." } };
       const queueId = clean(body.queueId, 60);
-      if (!queueId || !player.playNow(queueId)) return { status: 400, body: { error: "Esa canción ya no está en la cola." } };
+      if (!queueId || !player.playNow(queueId, true)) return { status: 400, body: { error: "Esa canción ya no está en la cola." } };
       publish(true);
       return { status: 200, body: { ok: true, playing: true } };
     }

@@ -52,9 +52,8 @@ export function WakeWordSetting({ notify }: { notify: (message: string, kind?: "
         <span>
           {busy ? "Preparando «Ok MURMUR»…" : "Decir «Ok MURMUR»"}
           <small>
-            Escucha en el teléfono sin enviar audio y comprueba dos veces la frase. Android muestra el
-            indicador del micrófono mientras escucha: solo el asistente del sistema puede esperar su
-            palabra sin él. Para pedir música di «pon…».
+            Escucha en el teléfono, sin enviar audio. Android muestra el indicador del micrófono
+            mientras espera la frase.
           </small>
         </span>
         <input type="checkbox" checked={enabled} disabled={busy} onChange={(e) => void change(e.target.checked)} />

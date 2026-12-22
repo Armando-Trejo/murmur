@@ -10,12 +10,12 @@ import {
   Check,
 } from "lucide-react";
 import { Auth, isNative, type ConnectionStatus } from "../native";
-import { syncSpotifyLibrary } from "../core/SpotifyLibrary";
-import { importYouTubeLibrary } from "../core/YouTubeLibrary";
+import { connectSpotify, connectYouTube, forgetWork, importAccount, useAccountWork } from "../core/accounts";
 import { SPOTIFY_CLIENT_ID, SPOTIFY_REDIRECT_URI } from "../config";
 import { platformBalance, setPlatformBalance } from "../core/platforms";
 import { setSpotifyViaYouTube, settleSpotifyRoute, spotifyViaYouTube } from "../core/spotifyBridge";
 import { SpotifySetup } from "./SpotifySetup";
+import { Fold } from "./Fold";
 
 export type NoticeKind = "info" | "success" | "error";
 const redirect = SPOTIFY_REDIRECT_URI;
@@ -36,9 +36,7 @@ export function ConnectionsPanel({
   const [busy, setBusy] = useState("");
   const [viaMurmur, setViaMurmur] = useState(spotifyViaYouTube);
   const [balance, setBalance] = useState(platformBalance);
-  const [configurationOpen, setConfigurationOpen] = useState(false);
   const clientReady = /^[a-f0-9]{32}$/i.test(clientId);
-  const [progress, setProgress] = useState("");
   const [returnUrl, setReturnUrl] = useState("");
   useEffect(() => {
     if (status.clientId) setClientId(status.clientId);
@@ -65,18 +63,11 @@ export function ConnectionsPanel({
         }
       }
       setBusy("");
-      setProgress("");
     }
   }
-  async function importYoutube() {
-    const result = await importYouTubeLibrary(setProgress);
-    notify(
-      result.imported
-        ? `${result.imported} playlists y ${result.tracks} canciones de YouTube importadas.${result.unavailable.length ? ` ${result.unavailable.length} listas no permitieron acceder a sus canciones.` : ""}`
-        : "Sesión comprobada. No se encontraron playlists privadas para importar.",
-      result.imported ? "success" : "info",
-    );
-  }
+  const youtube = useAccountWork("youtube");
+  const spotify = useAccountWork("spotify");
+  const syncing = spotify.phase === "importing";
   return (
     <div className="connections-cards">
       <section className="connection-card" aria-labelledby="spotify-title">
@@ -129,12 +120,7 @@ export function ConnectionsPanel({
             hidden={!clientReady}
             disabled={!!busy || !clientReady}
             onClick={() =>
-              void run("oauth", async () => {
-                await Auth.oauthLogin({ clientId });
-                notify(
-                  "Completa el permiso en Spotify y vuelve a MURMUR. El acceso se comprobará al terminar.",
-                );
-              })
+              void run("oauth", () => connectSpotify(clientId, notify))
             }
           >
             {busy === "oauth"
@@ -179,6 +165,7 @@ export function ConnectionsPanel({
               onClick={() =>
                 void run("logout", async () => {
                   await Auth.logout({ provider: "spotify" });
+                  forgetWork("spotify");
                   notify(
                     "Sesión de Spotify cerrada. Tu biblioteca local se conserva.",
                     "success",
@@ -193,25 +180,19 @@ export function ConnectionsPanel({
         <div className="sync-actions" hidden={!status.spotify}>
           <button
             className="button secondary full"
-            disabled={!!busy || !status.spotify}
+            disabled={!!busy || syncing || !status.spotify}
             onClick={() =>
-              void run("sync", async () => {
-                const summary = await syncSpotifyLibrary(setProgress);
-                notify(
-                  `${summary.tracks} canciones y ${summary.playlists} playlists sincronizadas.${summary.unavailable.length ? ` ${summary.unavailable.length} listas no permitieron acceso; sus datos locales se conservan.` : ""}${summary.topUnavailable ? " Spotify no permitió consultar tus favoritos de escucha." : ""}`,
-                  summary.unavailable.length ? "info" : "success",
-                );
-              })
+              void run("sync", () => importAccount("spotify", notify))
             }
           >
-            <RefreshCw size={18} className={busy === "sync" ? "spin" : ""} />
-            {busy === "sync"
+            <RefreshCw size={18} className={syncing ? "spin" : ""} />
+            {syncing
               ? "Sincronizando biblioteca…"
               : "Sincronizar biblioteca"}
           </button>
-          {progress && busy === "sync" && (
+          {syncing && (
             <p className="help-copy" role="status">
-              {progress}
+              {spotify.note}
             </p>
           )}
         </div>
@@ -275,43 +256,37 @@ export function ConnectionsPanel({
             <p className="help-copy">Lo que tú eliges suena desde donde lo elegiste. El corazón guarda la canción en las dos cuentas.</p>
           </div>
         )}
-        <details
-          className="oauth-configuration spotify-advanced"
-          open={configurationOpen}
-          onToggle={(e) => setConfigurationOpen(e.currentTarget.open)}
-        >
-          <summary>Opciones avanzadas</summary>
+        <Fold className="plain spotify-advanced" title="Opciones avanzadas">
           <p className="help-copy">Otros motores de Spotify y tu llave de Spotify for Developers. No hace falta tocarlos para escuchar.</p>
         <div className="spotify-engine">
-          <label htmlFor="spotify-playback-mode">Reproducción de Spotify</label>
-          <select
-            id="spotify-playback-mode"
-            value={viaMurmur ? "murmur" : status.spotifyPlaybackMode || "integrated"}
-            disabled={!!busy}
-            onChange={(event) =>
-              void run("playback-mode", async () => {
-                if (!isNative)
-                  throw new Error("Selecciona el motor desde el APK Android.");
-                const murmur = event.target.value === "murmur";
-                settleSpotifyRoute();
-                setSpotifyViaYouTube(murmur);
-                setViaMurmur(murmur);
-                if (murmur) { notify("Spotify sonará con el motor de MURMUR.", "success"); return; }
-                onStatus(
-                  await Auth.setSpotifyPlaybackMode({
-                    mode: event.target.value as
-                      "integrated" | "web" | "connect",
-                  }),
-                );
-                notify("Modo de reproducción actualizado.", "success");
-              })
-            }
-          >
-            <option value="web">Spotify dentro de MURMUR (recomendado con Premium)</option>
-            <option value="murmur">Versión de YouTube Music</option>
-            <option value="integrated">Motor librespot (experimental)</option>
-            <option value="connect">Spotify Connect (usa la app de Spotify)</option>
-          </select>
+          <div className="spotify-route" role="radiogroup" aria-label="Reproducción de Spotify">
+            <span className="route-title">Motor de Spotify</span>
+            {([
+              ["web", "Spotify dentro de MURMUR", "Recomendado con Premium."],
+              ["murmur", "Versión de YouTube Music", "Sin Premium."],
+              ["integrated", "Motor librespot", "Experimental. Requiere Premium."],
+              ["connect", "Spotify Connect", "Usa la app de Spotify."],
+            ] as const).map(([mode, title, detail]) => {
+              const selected = mode === (viaMurmur ? "murmur" : status.spotifyPlaybackMode || "integrated");
+              return (
+                <button key={mode} role="radio" aria-checked={selected} className={"route-option" + (selected ? " selected" : "")} disabled={!!busy}
+                  onClick={() =>
+                    void run("playback-mode", async () => {
+                      const murmur = mode === "murmur";
+                      settleSpotifyRoute();
+                      setSpotifyViaYouTube(murmur);
+                      setViaMurmur(murmur);
+                      if (murmur) { notify("Spotify sonará con el motor de MURMUR.", "success"); return; }
+                      onStatus(await Auth.setSpotifyPlaybackMode({ mode }));
+                      notify("Modo de reproducción actualizado.", "success");
+                    })
+                  }>
+                  <span className="route-dot" aria-hidden="true">{selected && <Check size={14} />}</span>
+                  <span><strong>{title}</strong><small>{detail}</small></span>
+                </button>
+              );
+            })}
+          </div>
           {viaMurmur ? (
             <p className="help-copy">
               Cada canción de Spotify suena con su misma grabación desde el motor
@@ -353,8 +328,7 @@ export function ConnectionsPanel({
                   ? "Motor autorizado. El acceso al audio se comprueba al reproducir."
                   : "Motor pendiente de autorización. Tu sesión de biblioteca se conserva."}
               </p>
-              <details className="oauth-configuration">
-                <summary>El navegador no regresó</summary>
+              <Fold className="plain" title="El navegador no regresó">
                 <label htmlFor="spotify-return">
                   Enlace de retorno del motor
                 </label>
@@ -392,7 +366,7 @@ export function ConnectionsPanel({
                 >
                   Completar autorización
                 </button>
-              </details>
+              </Fold>
             </>
           ) : status.spotifyPlaybackMode === "web" ? (
             <>
@@ -509,7 +483,7 @@ export function ConnectionsPanel({
           Abrir app de Spotify
           <ArrowUpRight size={16} />
         </button>
-        </details>
+        </Fold>
       </section>
       <section className="connection-card" aria-labelledby="youtube-title">
         <div className="connection-header">
@@ -534,13 +508,7 @@ export function ConnectionsPanel({
           className={"button full private-login " + (status.youtubeSession ? "secondary" : "primary")}
           disabled={!!busy}
           onClick={() =>
-            void run("youtube-login", async () => {
-              await Auth.login({ provider: "youtube" });
-              notify(
-                "Sesión guardada. Comprobando acceso a playlists privadas…",
-              );
-              await importYoutube();
-            })
+            void run("youtube-login", () => connectYouTube(notify))
           }
         >
           {status.youtubeSession
@@ -551,11 +519,11 @@ export function ConnectionsPanel({
           <div className="connection-actions">
             <button
               disabled={!!busy}
-              onClick={() => void run("youtube-sync", importYoutube)}
+              onClick={() => void run("youtube-sync", () => importAccount("youtube", notify))}
             >
               <RefreshCw
                 size={17}
-                className={busy === "youtube-sync" ? "spin" : ""}
+                className={youtube.phase === "importing" ? "spin" : ""}
               />
               Importar playlists
             </button>
@@ -566,6 +534,7 @@ export function ConnectionsPanel({
               onClick={() =>
                 void run("youtube-logout", async () => {
                   await Auth.logout({ provider: "youtube" });
+                  forgetWork("youtube");
                   notify(
                     "Sesión privada de YouTube cerrada. El audio público sigue disponible.",
                     "success",
@@ -577,9 +546,9 @@ export function ConnectionsPanel({
             </button>
           </div>
         )}
-        {progress && busy.startsWith("youtube") && (
+        {youtube.phase === "importing" && (
           <p className="help-copy" role="status">
-            {progress}
+            {youtube.note}
           </p>
         )}
       </section>

@@ -4,6 +4,8 @@
 'use strict';
 let player;
 let lastState;
+let lastAt = 0;
+let finished = '';
 const connectAfterProbe = __CONNECT__;
 const tokenRequests = new Map();
 let nextTokenRequest = 0;
@@ -16,10 +18,23 @@ window.receiveToken = (id, token) => {
 function emitState(state) {
   if (!state) { event('inactive'); return; }
   const track = state.track_window.current_track;
-  const ended = state.paused && state.position === 0 && lastState && !lastState.paused &&
-    lastState.track_window.current_track.uri === track.uri && lastState.duration > 0 &&
-    lastState.position >= lastState.duration - 2500;
+  // Where the song really was: with the phone asleep the last report can be many seconds old.
+  const last = lastState && lastState.track_window.current_track.uri;
+  const reached = lastState ? lastState.position + (lastState.paused ? 0 : Date.now() - lastAt) : 0;
+  const atEnd = !!lastState && lastState.duration > 0 && reached >= lastState.duration - 2500;
+  if (atEnd && last !== track.uri && !lastState.paused) {
+    // Spotify went on by itself with a song of its own: MURMUR's has ended.
+    finished = last;
+    lastState = undefined;
+    event('state', {uri: last, ended: true, paused: true, position: 0, duration: state.duration, title: '', artist: ''});
+    return;
+  }
+  if (!state.paused || state.position > 0) finished = '';
+  else if (atEnd && last === track.uri) finished = track.uri;
+  // It stays true until something plays: the SDK repeats this state and the first one could be lost.
+  const ended = !!finished && finished === track.uri;
   lastState = state;
+  lastAt = Date.now();
   event('state', {uri: track.uri || '', ended: !!ended, paused: state.paused, position: state.position, duration: state.duration,
     title: track.name, artist: track.artists.map(a => a.name).join(', ')});
 }
@@ -31,7 +46,7 @@ window.command = async (name, position) => {
       case 'pause': await player.pause(); break;
       case 'resume': await player.activateElement(); await player.resume(); break;
       case 'seek': await player.seek(position); break;
-      case 'activate': await player.activateElement(); break;
+      case 'activate': finished = ''; lastState = undefined; await player.activateElement(); break;
       case 'disconnect': player.disconnect(); break;
       case 'poll': emitState(await player.getCurrentState()); break;
     }

@@ -153,6 +153,7 @@ body[data-view=lyrics] .panels{display:none}
 .card h2{margin:14px 0 6px;font-size:1.5rem;letter-spacing:-.03em;line-height:1.15}
 .card p{margin:0 0 18px;color:var(--muted);font-size:.94rem;line-height:1.5}
 .card .field{margin-bottom:14px}
+.inapp{display:flex;align-items:center;justify-content:center;min-height:48px;margin-top:8px;font-size:.92rem;font-weight:650;color:var(--brand)}.inapp[hidden]{display:none}
 .primary{width:100%;height:54px;border-radius:27px;background:var(--brand);color:#000;font-weight:750;font-size:1rem}
 body:has(.sheet:not([hidden])){overflow:hidden}
 .song{display:grid;grid-template-columns:64px minmax(0,1fr) 44px;gap:14px;align-items:center;margin-bottom:18px}
@@ -290,6 +291,7 @@ body:has(.sheet:not([hidden])){overflow:hidden}
     <p id="welcomeText">Pon canciones en el teléfono de quien te invitó. Búscalas por su nombre o pega un enlace de Spotify o YouTube.</p>
     <label class="field"><input id="name" maxlength="24" autocomplete="nickname" placeholder="¿Cómo te llamas?" aria-label="Tu nombre"></label>
     <button class="primary" type="submit" id="welcomeGo">Entrar a la JAM</button>
+    <a class="inapp" id="inApp" hidden>Tengo MURMUR: abrir en la app</a>
   </form>
 </div>
 <div class="sheet" id="songSheet" hidden><div class="card drag" role="dialog" aria-modal="true" aria-label="Canción" id="songCard"></div></div>
@@ -884,6 +886,11 @@ body:has(.sheet:not([hidden])){overflow:hidden}
   if (!link || (secret && !(window.crypto && crypto.subtle))) {
     status("off", "Sin JAM"); $("nowTitle").textContent = "Falta el enlace de la JAM"; $("nowArtist").textContent = "Ábrela con el enlace o el código que te compartieron."; $("searchBar").hidden = true; $("queue").innerHTML = ""; $("save").hidden = true;
     return;
+  }
+  // On an Android phone that has MURMUR, the same JAM opens in the app; without it, this page stays.
+  if (secret && /Android/i.test(navigator.userAgent)) {
+    $("inApp").href = "intent://jam/" + secret + "#Intent;scheme=com.personal.murmur;package=com.personal.murmur;S.browser_fallback_url=" + encodeURIComponent("https://github.com/Armando-Trejo/murmur/releases/latest") + ";end";
+    $("inApp").hidden = false;
   }
   if (!name) askName(); else if (!secret) hello();
   link.start();

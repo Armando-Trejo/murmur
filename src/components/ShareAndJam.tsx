@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { motion, useReducedMotion } from "framer-motion";
-import { Copy, Link2, Radio, RefreshCw, Share2, Users, Wifi, X } from "lucide-react";
+import { motion, useIsPresent, useReducedMotion } from "framer-motion";
+import { ChevronRight, Copy, Link2, LogIn, Radio, RefreshCw, Share2, Users, Wifi, X } from "lucide-react";
 import { qrPath, QUIET } from "../core/qr";
 import mark from "../assets/murmur-mark.png";
 import { Voice, isNative } from "../native";
 import { shareLinks, shareTrack, type ShareLink } from "../core/share";
 import { jamSession, onJamChange, refreshJamAddress, setGuestDj, startJam, stopJam } from "../core/jam";
+import { readJamLink, type JamLink } from "../core/jamGuest";
+import { JamJoin, JamRoom, useJamGuest } from "./JamGuest";
 import { haptic } from "../core/haptics";
 import { settle } from "../core/motion";
 import type { QueueItem } from "../core/types";
 
-type Notify = (message: string, tone?: "info" | "error") => void;
+type Notify = (message: string, tone?: "info" | "error" | "success") => void;
 
 /* ---------------------------------- Compartir ---------------------------------- */
 
@@ -104,14 +106,63 @@ const useJam = () => useSyncExternalStore(onJamChange, jamSession);
  * and an HTML version with a real hyperlink for the apps that read it.
  */
 export function jamInvite(url: string) {
-  const text = `🎧 Te invito a mi JAM en MURMUR\nBusca y pon tus canciones, mira la letra y guarda lo que te guste. Sin instalar nada.\n\n${url}`;
-  const html = `<p><b>🎧 Te invito a mi JAM en MURMUR</b></p><p>Busca y pon tus canciones, mira la letra y guarda lo que te guste. Sin instalar nada.</p>` +
+  const text = `🎧 Te invito a mi JAM en MURMUR\nBusca y pon tus canciones, mira la letra y guarda lo que te guste. Entra desde tu MURMUR o sin instalar nada.\n\n${url}`;
+  const html = `<p><b>🎧 Te invito a mi JAM en MURMUR</b></p><p>Busca y pon tus canciones, mira la letra y guarda lo que te guste. Entra desde tu MURMUR o sin instalar nada.</p>` +
     `<p><a href="${url}">Entrar a la JAM</a></p>`;
   return { title: "Te invito a mi JAM en MURMUR", text, html };
 }
 
+const sameJam = (a: JamLink, b: JamLink) =>
+  a.kind === b.kind && (a.kind === "relay" ? a.secret === (b as typeof a).secret : a.base === (b as typeof a).base);
+
+/**
+ * Everything about JAMs in one sheet: start yours, join someone's or, once in, its room.
+ * `start` goes straight to starting one (the player's button); `invite` is a link opened from outside.
+ */
+export function JamPanel({ notify, onClose, start, invite }: { notify: Notify; onClose: () => void; start?: boolean; invite?: JamLink }) {
+  const hosting = useJam();
+  const live = useJamGuest();
+  // While the sheet closes it stays as it was: after "Salir", its invitation would walk right back in.
+  const present = useIsPresent();
+  const shown = useRef(live);
+  if (present) shown.current = live;
+  const guest = present ? live : shown.current;
+  const [mode, setMode] = useState<"choose" | "host" | "join">(invite ? "join" : start ? "host" : "choose");
+  const own = readJamLink(hosting?.url ?? "");
+  if (guest && !(invite && !sameJam(invite, guest.link))) return <JamRoom session={guest} notify={notify} onClose={onClose} />;
+  if (hosting && invite && !(own && sameJam(own, invite)))
+    return (
+      <div className="jam-panel jam-over">
+        <span className="jam-over-icon" aria-hidden="true"><Radio size={28} /></span>
+        <h2>Ya tienes tu propia JAM</h2>
+        <p className="jam-lead">Para entrar a la otra, primero termina la tuya. Tu música y tu cola se quedan como están.</p>
+        <button className="button primary jam-wide" onClick={() => { haptic("confirm"); void stopJam(); }}>Terminar la mía y entrar</button>
+        <button className="button secondary jam-wide" onClick={onClose}>Seguir con la mía</button>
+      </div>
+    );
+  if (hosting || mode === "host")
+    return <JamHost notify={notify} onClose={onClose} onJoin={() => { setMode("join"); void stopJam(); }} />;
+  if (mode === "join") return <div className="jam-panel"><JamJoin invite={invite} notify={notify} onBack={invite ? undefined : () => setMode("choose")} /></div>;
+  return (
+    <div className="jam-panel jam-choose">
+      <div className="jam-head"><span className="jam-badge"><Radio size={14} /> JAM</span></div>
+      <h2>Música entre todos</h2>
+      <button className="jam-choice main" onClick={() => { haptic(); setMode("join"); }}>
+        <span><LogIn size={24} /></span>
+        <div><strong>Unirme a una JAM</strong><small>Pon canciones en el teléfono de tu amigo</small></div>
+        <ChevronRight size={20} />
+      </button>
+      <button className="jam-choice" onClick={() => { haptic(); if (isNative) setMode("host"); else notify("La JAM se empieza desde la app de Android"); }}>
+        <span><Radio size={24} /></span>
+        <div><strong>Empezar una JAM</strong><small>La música suena aquí y todos la eligen</small></div>
+        <ChevronRight size={20} />
+      </button>
+    </div>
+  );
+}
+
 /** Starts the JAM and shows its QR, who joined and how to end it. */
-export function JamPanel({ notify, onClose }: { notify: Notify; onClose: () => void }) {
+function JamHost({ notify, onClose, onJoin }: { notify: Notify; onClose: () => void; onJoin: () => void }) {
   const session = useJam();
   const reduced = useReducedMotion();
   const [starting, setStarting] = useState(false);
@@ -212,7 +263,7 @@ export function JamPanel({ notify, onClose }: { notify: Notify; onClose: () => v
           <p className="jam-help">
             {nearby
               ? "Este código funciona en tu mismo Wi-Fi o en el hotspot de este teléfono, aunque no haya internet."
-              : "Entran desde cualquier red, con Wi-Fi o datos, sin instalar nada. Puedes bloquear el teléfono: la JAM sigue."}
+              : "Entran desde cualquier red, con Wi-Fi o datos, desde su MURMUR o sin instalar nada. Puedes bloquear el teléfono: la JAM sigue."}
             {" "}Lo que añadan no cambia tus recomendaciones, salvo que tú le des ♥.
           </p>
           {session.localUrl && (
@@ -222,7 +273,34 @@ export function JamPanel({ notify, onClose }: { notify: Notify; onClose: () => v
           )}
         </>
       )}
+      {!guests.length && <button type="button" className="jam-net quiet" onClick={() => { haptic("tick"); onJoin(); }}><LogIn size={15} /> ¿Te invitaron? Unirme a una JAM</button>}
     </div>
+  );
+}
+
+/** The top bar's way in: join or start, with a dot while you are in one. */
+export function JamTopButton({ onOpen }: { onOpen: () => void }) {
+  const live = !!useJam();
+  const guest = useJamGuest();
+  const on = live || (!!guest && guest.status !== "ended");
+  return (
+    <button className={"icon-button jam-top" + (on ? " live" : "")} aria-label={on ? "Abrir la JAM" : "JAM: unirme o empezar una"} onClick={() => { haptic(); onOpen(); }}>
+      <Radio size={22} />
+    </button>
+  );
+}
+
+/** While you are a guest in a JAM and look at the rest of MURMUR, one tap takes you back. */
+export function JamStrip({ onOpen }: { onOpen: () => void }) {
+  const guest = useJamGuest();
+  if (!guest) return null;
+  const song = guest.state?.current;
+  const text = guest.status === "ended" ? "La JAM terminó" : guest.status === "live" && song ? song.title + " · " + song.artist
+    : guest.status === "live" ? "Estás en la JAM" : guest.status === "missing" ? "No encuentro la JAM" : guest.status === "lost" ? "Reconectando con la JAM…" : "Entrando a la JAM…";
+  return (
+    <button className="jam-strip" onClick={() => { haptic(); onOpen(); }}>
+      <span className="jam-badge"><Radio size={13} /> JAM</span><b>{text}</b><ChevronRight size={18} />
+    </button>
   );
 }
 

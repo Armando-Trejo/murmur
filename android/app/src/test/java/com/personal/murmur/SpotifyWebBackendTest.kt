@@ -18,12 +18,13 @@ import org.robolectric.annotation.Config
 class SpotifyWebBackendTest {
     private val uri="spotify:track:"+"A".repeat(22)
     private fun pump()=shadowOf(Looper.getMainLooper()).idle()
+    private val told=mutableListOf<String>()
     private fun scenario(body:(SpotifyWebBackend,WebSdkEngine,MutableStateFlow<WebSdkState>)->Unit) {
         val context:android.app.Application=RuntimeEnvironment.getApplication()
         val state=MutableStateFlow(WebSdkState(stage="loading"));val runtime=mock(WebSdkEngine::class.java)
         `when`(runtime.state).thenReturn(state.asStateFlow())
         val backend=SpotifyWebBackend(context,{"synthetic"},{_,_->runtime})
-        val events=object:SpotifyEngineEvents {override fun onEvent(type:String,uri:String,eventPosition:Long){}}
+        val events=object:SpotifyEngineEvents {override fun onEvent(type:String,uri:String,eventPosition:Long){told+=type}}
         try {backend.start(context,"synthetic","device","","",SpotifyPcmOutput(),events);backend.load(uri);pump();body(backend,runtime,state)}finally{backend.shutdown();pump()}
     }
     @Test fun pausedInitializationDoesNotPlayAtReadyButResumeSchedulesTheMissingUri()=scenario {backend,runtime,state->
@@ -49,5 +50,17 @@ class SpotifyWebBackendTest {
         backend.play();pump();verify(runtime,times(2)).play(uri,emptyList(),0)
         state.value=state.value.copy(busy=false,uri=uri,paused=true,position=1234);pump()
         backend.pause();backend.play();pump();verify(runtime).resume();verify(runtime,times(2)).play(uri,emptyList(),0)
+    }
+    @Test fun theEndIsToldOncePerSong()=scenario {backend,_,state->
+        state.value=WebSdkState(stage="ready",deviceId="fixture");pump()
+        state.value=state.value.copy(busy=false,uri=uri,paused=false,position=1000);pump()
+        state.value=state.value.copy(paused=true,ended=true,position=0);pump()
+        state.value=state.value.copy(position=1);pump();state.value=state.value.copy(position=2);pump()
+        assertEquals(1,told.count{it=="end_of_track"})
+        // The same song again (repeat) ends again.
+        backend.load(uri);pump()
+        state.value=state.value.copy(busy=false,paused=false,ended=false,position=500);pump()
+        state.value=state.value.copy(paused=true,ended=true);pump()
+        assertEquals(2,told.count{it=="end_of_track"})
     }
 }

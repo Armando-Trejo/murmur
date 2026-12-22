@@ -21,6 +21,7 @@ import "./options218.css";
 import "./library219.css";
 import "./v220.css";
 import "./v221.css";
+import "./v225.css";
 import { fadeScrollbars } from "./core/scrollbars";
 fadeScrollbars();
 /** Last 10 interface errors, kept on the phone and attached only to a report the person chooses to send. */

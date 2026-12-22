@@ -12,8 +12,9 @@ import java.util.concurrent.Executors
 import kotlin.math.*
 
 /**
- * "Te escucho": a soft two-note beep (rising, like a phone assistant's) and a short tap of
- * vibration the moment MURMUR starts listening. Quiet on purpose; it never changes a system volume.
+ * "Te escucho": a short two-note beep (rising, like a phone assistant's) and a tap of vibration the
+ * moment MURMUR starts listening. It goes out with the assistant's volume, which follows the music:
+ * as a system sound it was mute on a phone in silent mode. It never changes a system volume.
  */
 object ListeningCue {
     const val SAMPLE_RATE = 44_100
@@ -21,8 +22,8 @@ object ListeningCue {
     val NOTES_HZ = intArrayOf(880, 1175)
     const val NOTE_MS = 75
     const val RAMP_MS = 10
-    /** ~ -23 dBFS: heard next to the phone, not across the room. */
-    const val LEVEL = 0.07
+    /** ~ -11 dBFS: clear over the lowered music, below a song at full level. */
+    const val LEVEL = 0.28
     const val VIBRATION_MS = 35L
     private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "murmur-feedback").apply { isDaemon = true } }
 
@@ -45,7 +46,7 @@ object ListeningCue {
             try {
                 val samples = synthesize()
                 track = AudioTrack.Builder()
-                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
                     .setAudioFormat(AudioFormat.Builder().setSampleRate(SAMPLE_RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                     .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(samples.size * 2).build()
                 if (track.state != AudioTrack.STATE_INITIALIZED) return@execute

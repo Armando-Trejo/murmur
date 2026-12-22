@@ -93,6 +93,9 @@ class WakeWordService : Service() {
         private const val CHANNEL = "wake_word"
         private const val LOG_TAG = "MURMUR"
         private const val NOTIFICATION = 1003
+        private const val NOTHING_ASKED = "No escuché un comando después de «Ok MURMUR»."
+        /** Frames the microphone may hold while the phrase is being checked (2 s). */
+        private const val BUFFERED = 20
         private const val ACTION_STOP = "com.personal.murmur.wake.STOP"
         @Volatile var running = false; private set
         fun enabled(context: Context) = context.getSharedPreferences("playback", 0).getBoolean("wake_word", false)
@@ -152,6 +155,10 @@ class WakeWordService : Service() {
     @Volatile private var model: Model? = null
     private var command: SpeechRecognizer? = null
     @Volatile private var capturing = false
+    /** The request being taken while the microphone stays open (null: none, or the recognizer has its own). */
+    @Volatile private var request: WakeCommand? = null
+    /** Set when Google's recognizer refused the app's audio: it gets the microphone instead. */
+    private var ownAudio = true
     @Volatile private var loading = false
     private var lastWake = 0L
 
@@ -283,6 +290,7 @@ class WakeWordService : Service() {
     }
 
     private fun capture(model: Model) {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
         while (loop === Thread.currentThread() && !capturing) {
             val echo = wantsEchoCancel()
             if (!captureWith(model, echo)) return
@@ -297,7 +305,7 @@ class WakeWordService : Service() {
         val record = try {
             android.media.AudioRecord(source, rate,
                 android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(android.media.AudioRecord.getMinBufferSize(rate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT), frame * 4))
+                maxOf(android.media.AudioRecord.getMinBufferSize(rate, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT), frame * 2 * BUFFERED))
         } catch (failure: SecurityException) { handler.post { loop = null }; return false }
         val effects = if (echo) listOfNotNull(
             if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) runCatching { android.media.audiofx.AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true } }.getOrNull() else null,
@@ -313,18 +321,30 @@ class WakeWordService : Service() {
         val buffer = ShortArray(frame)
         var frames = 0
         var reopen = false
+        var asking = false
         try {
             record.startRecording()
-            while (loop === Thread.currentThread() && !capturing) {
+            while (loop === Thread.currentThread() && (!capturing || request != null)) {
                 val read = record.read(buffer, 0, frame)
                 if (read <= 0) { Thread.sleep(50); continue }
+                // The request goes on in the same recording: nothing is lost between the phrase and it.
+                val taking = request
+                if (taking != null) { asking = true; taking.push(detector.raised(buffer, read, echo || musicPlaying())); continue }
+                if (asking) { asking = false; detector.restart() }
                 frames++
                 if (detector.accept(buffer, read, echo || musicPlaying())) {
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (now - lastWake >= 3_000) {
                         commandStarted = now
                         lastWake = now
-                        handler.post { captureCommand() }
+                        if (ownAudio && !held && WakeCommand.supported(this)) {
+                            // At once, from this thread: the beep says "go on", and it is already true.
+                            ListeningCue.play(this)
+                            val taken = WakeCommand(this, detector.sinceSpotted(), ::requestTaken)
+                            request = taken
+                            capturing = true
+                            handler.post { beginRequest(taken) }
+                        } else handler.post { captureCommand() }
                     }
                 }
                 // Every 2 s: stop if listening no longer helps; reopen if the music started or stopped.
@@ -382,6 +402,38 @@ class WakeWordService : Service() {
         } catch (_: Exception) { false } finally { open.close() }
     }
 
+    /** The phrase was confirmed and the same recording goes on: lower the music and start understanding. */
+    private fun beginRequest(taken: WakeCommand) {
+        if (request !== taken || !running) return
+        VoiceTriggerManager.duck()
+        NativeEvents.emit("onVoiceListening", JSObject().put("listening", true).put("source", "wake"))
+        taken.start()
+    }
+
+    private fun requestTaken(outcome: WakeCommand.Outcome) {
+        if (android.util.Log.isLoggable(LOG_TAG, android.util.Log.DEBUG))
+            android.util.Log.d(LOG_TAG, "wake timing command=${android.os.SystemClock.elapsedRealtime() - commandStarted}ms own audio ${outcome::class.java.simpleName}")
+        when (outcome) {
+            is WakeCommand.Outcome.Heard -> finishCommand(outcome.text, null)
+            WakeCommand.Outcome.Nothing -> finishCommand(null, NOTHING_ASKED)
+            is WakeCommand.Outcome.Unavailable -> {
+                // Without network the phone's own model reads what was already said; any other failure
+                // means this recognizer wants the microphone for itself.
+                val offline = outcome.error == 1 || outcome.error == 2
+                if (offline) {
+                    val said = outcome.audio()
+                    request = null
+                    localCommand(said)
+                } else {
+                    // Busy or a server hiccup is no reason to stop using it next time.
+                    if (outcome.error !in setOf(4, 8, 10, 11)) ownAudio = false
+                    request = null; capturing = false
+                    captureCommand()
+                }
+            }
+        }
+    }
+
     private fun pauseListening() {
         val worker = loop
         loop = null
@@ -390,6 +442,8 @@ class WakeWordService : Service() {
 
     /** When the phrase was confirmed (debug timing only). */
     @Volatile private var commandStarted = 0L
+
+    private val tooLong = Runnable { if (capturing) finishCommand(null, NOTHING_ASKED) }
 
     /** Each capture gets a token so a late callback from an abandoned recognizer is ignored. */
     private var attempt = 0
@@ -405,10 +459,11 @@ class WakeWordService : Service() {
             if (held || capturing) return
             capturing = true
             pauseListening()
-            VoiceTriggerManager.beginListening(this)
+            VoiceTriggerManager.duck()
             // The app shows "Te escucho…" so the person knows the phrase was understood.
             NativeEvents.emit("onVoiceListening", JSObject().put("listening", true).put("source", "wake"))
-            handler.postDelayed({ if (capturing) finishCommand(null, "No escuché un comando después de «Ok MURMUR».") }, 14_000)
+            handler.postDelayed(tooLong, 14_000)
+            cued = false
         }
         val token = ++attempt
         val local = !system && VoiceHints.preferOnDevice(this)
@@ -434,7 +489,7 @@ class WakeWordService : Service() {
                     else -> finishCommand(null, VoiceRecognitionPolicy.message(error))
                 }
             }
-            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onReadyForSpeech(params: Bundle?) { if (token == attempt) cueOnce() }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
@@ -445,8 +500,15 @@ class WakeWordService : Service() {
         recognizer.startListening(VoiceHints.request(this, local))
     }
 
-    /** Last resort, fully offline: free-form Spanish from the wake-word model, up to 7 s. */
-    private fun localCommand() {
+    /** This recognizer opens the microphone itself: the beep waits until it really listens. */
+    private var cued = true
+    private fun cueOnce() { if (!cued) { cued = true; ListeningCue.play(this) } }
+
+    /**
+     * Last resort, fully offline: free-form Spanish from the wake-word model, up to 7 s. [said] is
+     * what was already recorded, read before the microphone.
+     */
+    private fun localCommand(said: List<ShortArray> = emptyList()) {
         val current = model ?: return finishCommand(null, VoiceRecognitionPolicy.message(13))
         val token = ++attempt
         Thread({
@@ -459,9 +521,11 @@ class WakeWordService : Service() {
                     android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, frame * 4)
                 val recognizer = Recognizer(current, rate.toFloat())
                 val buffer = ShortArray(frame)
-                var heardVoice = false; var quiet = 0; var frames = 0
+                var heardVoice = said.any { frame -> frame.any { kotlin.math.abs(it.toInt()) > 1_500 } }; var quiet = 0; var frames = 0
                 try {
                     record.startRecording()
+                    handler.post { if (token == attempt) cueOnce() }
+                    for (samples in said) recognizer.acceptWaveForm(samples, samples.size)
                     while (token == attempt && capturing && frames++ < 70 && !(heardVoice && quiet >= 10)) {
                         val read = record.read(buffer, 0, frame); if (read <= 0) continue
                         var sum = 0.0; for (i in 0 until read) sum += buffer[i] * buffer[i].toDouble()
@@ -471,15 +535,19 @@ class WakeWordService : Service() {
                     JSONObject(recognizer.finalResult).optString("text")
                 } finally { runCatching { record.stop() }; record.release(); recognizer.close() }
             } catch (failure: Exception) { "" }
-            handler.post { if (token == attempt) finishCommand(text.takeIf { it.isNotBlank() }, if (text.isBlank()) "No escuché un comando después de «Ok MURMUR»." else null) }
+            val asked = WakePhrase.withoutPhrase(text)
+            handler.post { if (token == attempt) finishCommand(asked, if (asked == null) NOTHING_ASKED else null) }
         }, "MurmurVoiceCommand").start()
     }
 
     private fun finishCommand(text: String?, error: String?) {
         if (!capturing) return
         capturing = false
+        // Left behind, it would cut short the next request if that came within 14 s.
+        handler.removeCallbacks(tooLong)
         attempt++
         command?.destroy(); command = null
+        request?.cancel(); request = null
         VoiceTriggerManager.restoreAudio()
         NativeEvents.emit("onVoiceListening", JSObject().put("listening", false).put("source", "wake"))
         if (!text.isNullOrBlank()) NativeEvents.emit("onVoiceCommandCaptured", JSObject().put("text", text.take(1000)).put("source", "wake"))
@@ -492,6 +560,7 @@ class WakeWordService : Service() {
         if (instance === this) instance = null
         handler.removeCallbacksAndMessages(null)
         command?.destroy(); command = null
+        request?.cancel(); request = null
         pauseListening()
         model?.close(); model = null
         if (capturing) VoiceTriggerManager.restoreAudio()

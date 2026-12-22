@@ -12,8 +12,18 @@ import org.vosk.Recognizer
 object WakeCheck {
     const val ALTERNATIVES = 10
 
-    fun passes(model: Model, audio: List<ShortArray>): Boolean =
-        guesses(model, audio).any { WakePhrase.heard(it) } || againstLookalikes(model, audio)
+    private val helper = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "MurmurWakeCheck").apply { isDaemon = true }
+    }
+
+    /** Both transcriptions at once: the first one that finds the phrase is enough. */
+    fun passes(model: Model, audio: List<ShortArray>): Boolean {
+        val lookalikes = helper.submit<Boolean> { againstLookalikes(model, audio) }
+        val free = runCatching { guesses(model, audio).any { WakePhrase.heard(it) } }
+        // Always waited for, so the model is never closed under it.
+        val other = runCatching { lookalikes.get() }
+        return free.getOrDefault(false) || other.getOrThrow()
+    }
 
     /** The free transcription's best guesses; each one joins the utterances of the audio. */
     private fun guesses(model: Model, audio: List<ShortArray>): List<String> {

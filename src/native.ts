@@ -256,6 +256,8 @@ interface JamBridge {
   /** `relay` false: only the clock moved, nothing worth sending over the internet. */
   publish(o: { state: string; relay: boolean }): Promise<void>;
   respond(o: { id: string; status: number; body: string }): Promise<void>;
+  /** This phone as a guest: one request to a JAM on the same Wi-Fi or hotspot. */
+  guestRequest(o: { url: string; guest: string; body?: string }): Promise<{ status: number; body: string }>;
   addListener(event: "jamRequest", listener: (request: JamRequest) => void): Promise<PluginListenerHandle>;
   addListener(event: "jamOnline", listener: (e: { online: boolean }) => void): Promise<PluginListenerHandle>;
 }

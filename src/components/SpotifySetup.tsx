@@ -68,7 +68,7 @@ export function SpotifySetup({
           <strong>Abre Spotify for Developers</strong>
           <p>Entra con tu cuenta de Spotify y acepta sus términos si te los pide.</p>
           <button
-            className="button secondary"
+            className={"button " + (validClientId(clientId) ? "secondary" : "primary")}
             onClick={() => void (isNative ? Audio.openLink({ url: DASHBOARD }) : Promise.resolve(window.open(DASHBOARD, "_blank")))}
           >
             Abrir y crear mi llave <ArrowUpRight size={16} />

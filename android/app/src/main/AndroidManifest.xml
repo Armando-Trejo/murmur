@@ -26,6 +26,9 @@
             <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
             <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="com.personal.murmur" android:host="oauth"/></intent-filter>
             <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="com.personal.murmur" android:host="oauth-return"/></intent-filter>
+            <!-- An invitation to a JAM opens in the app: from the guest page's button or, where the owner allows it, from the link itself. -->
+            <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="com.personal.murmur" android:host="jam"/></intent-filter>
+            <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https" android:host="armando-trejo.github.io" android:pathPrefix="/murmur/jam"/></intent-filter>
         </activity>
         <activity android:name=".MusicVisualActivity" android:exported="false" android:showWhenLocked="true" android:theme="@android:style/Theme.Material.NoActionBar"/>
         <activity android:name=".VoiceCaptureActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" android:theme="@style/Theme.MurmurVoice" android:excludeFromRecents="true"/>
@@ -66,6 +69,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Only to scan a JAM's QR, asked the first time. -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <queries><package android:name="com.spotify.music"/><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
 </manifest>

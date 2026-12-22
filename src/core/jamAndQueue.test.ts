@@ -69,6 +69,8 @@ async function ask(name: string, body: object = {}, guest = "invitado01", at = D
 }
 async function jam(titles = ["uno", "dos", "tres", "cuatro"]) {
   await startJam();
+  // One player for every test: what an earlier one added by hand would still wait.
+  player.reorder(player.getSnapshot().queue.filter((t, i) => i <= player.getSnapshot().index && !t.userQueued && !t.jamGuest));
   await player.playList(titles.map((t) => song(t)));
   await ask("hello");
   await ask("search", {}, "invitado01", Date.now(), { q: "nueva,otra,dos" });
@@ -86,16 +88,28 @@ describe("JAM: a DJ's tap plays the song", () => {
     // Not a skip of the owner's: it teaches nothing about their taste.
     expect(mocks.record).toHaveBeenLastCalledWith(expect.objectContaining({ id: "yt:uno" }), expect.any(Number), false);
   });
-  it("plays a song that waits in the queue, moving only that one", async () => {
+  it("a tap on the queue discards what was before it, except what somebody added", async () => {
     await jam(); setGuestDj("invitado01", true);
     const tres = player.getSnapshot().queue[2].queueId;
     expect((await ask("play", { queueId: tres })).status).toBe(200);
     expect(player.current?.title).toBe("tres");
-    expect(ids(player).slice(0, 4)).toEqual(["uno", "tres", "dos", "cuatro"]);
-    // A result that already waits is played too, not added twice.
+    expect(ids(player).slice(0, 3)).toEqual(["uno", "tres", "cuatro"]);
+    expect(ids(player)).not.toContain("dos");
+    await vi.advanceTimersByTimeAsync(4200);
+    expect(ahead(player)).toBeGreaterThanOrEqual(QUEUE_MIN);
+    // Added by a guest and by the owner: both wait their turn right after the one tapped.
+    await ask("add", { key: "yt:otra" });
+    player.enqueue(song("mia"));
+    const far = player.getSnapshot().queue[8];
+    await ask("play", { queueId: far.queueId });
+    expect(ids(player).slice(1, 5)).toEqual(["tres", far.title, "otra", "mia"]);
+  });
+  it("a search result that already waits is played, not added twice, and discards nothing", async () => {
+    await jam(); setGuestDj("invitado01", true);
     await ask("add", { key: "yt:dos", play: true });
     expect(player.current?.title).toBe("dos");
     expect(ids(player).filter((t) => t === "dos")).toHaveLength(1);
+    expect(ids(player).slice(0, 4)).toEqual(["uno", "dos", "tres", "cuatro"]);
   });
   it("refuses a guest who is not a DJ, who can still add", async () => {
     await jam();
@@ -126,6 +140,11 @@ describe("JAM: a DJ's tap plays the song", () => {
     await ask("add", { key: "yt:nueva" });
     await player.playQueueEntry(player.getSnapshot().queue.find((t) => t.title === "tres")!.queueId!);
     expect(ids(player).slice(0, 3)).toEqual(["tres", "nueva", "cuatro"]);
+    player.enqueue(song("mia"));
+    await player.playQueueEntry(player.getSnapshot().queue.find((t) => t.title === "cuatro")!.queueId!);
+    expect(ids(player).slice(0, 3)).toEqual(["cuatro", "nueva", "mia"]);
+    await vi.advanceTimersByTimeAsync(4200);
+    expect(ahead(player)).toBeGreaterThanOrEqual(QUEUE_MIN);
   });
 });
 

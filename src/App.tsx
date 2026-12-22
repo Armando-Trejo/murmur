@@ -1,4 +1,5 @@
 import { readSongLink, songFromLink } from "./core/songLink";
+import { readJamLink, type JamLink } from "./core/jamGuest";
 import { MotionGlyph } from "./components/MotionGlyph";
 import { motionMs, release, settle, settleCss, songStep } from "./core/motion";
 import { HomeFeed } from "./components/HomeFeed";
@@ -115,7 +116,7 @@ import { Cover } from "./components/Cover";
 import { ArtistProfile } from "./components/ArtistProfile";
 import { OverflowMenu, type MenuEntry } from "./components/OverflowMenu";
 import { ListPlus, Sparkles, Link as LinkIcon, ArrowDownUp, Share2, AudioWaveform } from "lucide-react";
-import { JamButton, JamPanel, ShareOptions } from "./components/ShareAndJam";
+import { JamButton, JamPanel, JamStrip, JamTopButton, ShareOptions } from "./components/ShareAndJam";
 import { orderMusic, listeningStats, type MusicOrder } from "./core/musicOrder";
 import { PlayerBackdrop, useArtworkTone } from "./components/PlayerBackdrop";
 import { SyncedLyrics } from "./components/SyncedLyrics";
@@ -157,7 +158,11 @@ import { UpdateCard, installRelease } from "./components/UpdateCard";
 import { GuestModeSetting } from "./components/GuestModeSetting";
 import { PullToRefresh } from "./components/PullToRefresh";
 import { syncAutoLibrary, type AutoTrack } from "./core/autoLibrary";
+import { Fold } from "./components/Fold";
 import { Welcome, needsWelcome } from "./components/Welcome";
+import { authFailed, onAccountsChanged, spotifyAnswered } from "./core/accounts";
+/** The welcome tells each account's progress in its own card. */
+const welcoming = () => !!document.querySelector(".welcome-sheet");
 import {
   loadRecentSearches,
   pushRecent,
@@ -339,7 +344,11 @@ export default function App() {
   const newPlaylist = nav.route.sheet?.kind === "create";
   const sleepSheet = nav.route.sheet?.kind === "sleep";
   const shareTarget = nav.route.sheet?.kind === "share" ? nav.route.sheet.track : undefined;
-  const jamSheet = nav.route.sheet?.kind === "jam";
+  const jamStart = nav.route.sheet?.kind === "jam-start";
+  const jamSheet = nav.route.sheet?.kind === "jam" || jamStart;
+  /** A JAM's link opened from outside: it is used once, while its sheet is open. */
+  const [jamInvitation, setJamInvitation] = useState<JamLink>();
+  useEffect(() => { if (!jamSheet) setJamInvitation(undefined); }, [jamSheet]);
   const setActionTrack = (track?: QueueItem) =>
     track ? nav.sheet("actions", track) : nav.close("sheet", "actions");
   const setPlaylistPicker = (track?: QueueItem) =>
@@ -672,6 +681,7 @@ export default function App() {
   const refreshStatus = async () => {
     if (isNative) setStatus(await Auth.status());
   };
+  useEffect(() => onAccountsChanged(refreshStatus), []);
   useEffect(() => {
     if (state.error) notify(state.error, "error");
   }, [state.error]);
@@ -939,7 +949,7 @@ export default function App() {
     if (!toast) return;
     const t = setTimeout(
       () => setToast(""),
-      toastAction ? 15000 : toastKind === "error" ? 10000 : 6500,
+      toastAction ? 15000 : toastKind === "error" ? 10000 : document.querySelector(".action-sheet, .welcome-sheet") ? 3500 : 6500,
     );
     return () => clearTimeout(t);
   }, [toast]);
@@ -1011,15 +1021,12 @@ export default function App() {
         else handles.push(h);
       });
       void add("onAuthChanged", (e) => {
-        void guard(refreshStatus);
-        if (e.verified)
-          notify(
-            "Spotify autorizado. Ya puedes sincronizar tu biblioteca.",
-            "success",
-          );
+        // Accepted in Spotify: MURMUR brings the library by itself, from the welcome or from Opciones.
+        void spotifyAnswered(!!e?.verified, welcoming() ? () => {} : notify);
       });
       void add("onAuthError", (e) => {
-        notify(e.message, "error");
+        authFailed(e.message);
+        if (!welcoming()) notify(e.message, "error");
         void guard(refreshStatus);
       });
       void add("onSpotifyEngineAuthorized", () => {
@@ -1046,9 +1053,15 @@ export default function App() {
         "onSharedUrlReceived",
         (e) =>
           void guard(async () => {
+            const jam = readJamLink(String(e.url));
+            if (jam) {
+              setJamInvitation(jam);
+              latestNative.current.nav.sheet("jam");
+              return;
+            }
             const link = readSongLink(String(e.url));
             if (!link || typeof link === "string")
-              throw new Error("Comparte un enlace de canción de Spotify o video de YouTube.");
+              throw new Error("Comparte un enlace de una canción de Spotify, un video de YouTube o una JAM.");
             latestNative.current.setShared(await songFromLink(link));
           }),
       );
@@ -1164,11 +1177,11 @@ export default function App() {
     };
     document.addEventListener("keydown", handler);
     const timer = setTimeout(
-      () =>
-        Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'))
-          .at(-1)
-          ?.querySelector<HTMLElement>("button,input")
-          ?.focus(),
+      () => {
+        const sheet = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).at(-1);
+        // A field the sheet opened with (or the person already touched) keeps the keyboard.
+        if (!sheet?.contains(document.activeElement)) sheet?.querySelector<HTMLElement>("button,input")?.focus();
+      },
       100,
     );
     return () => {
@@ -1551,6 +1564,7 @@ export default function App() {
             <MurmurMark size={20} />
             <b>MURMUR</b>
           </button>
+          <JamTopButton onOpen={() => nav.sheet("jam")} />
           <button
             className={"icon-button " + (voiceBusy ? "highlight" : "")}
             aria-label="Control por voz"
@@ -1561,6 +1575,7 @@ export default function App() {
             <Mic size={22} />
           </button>
         </header>
+        <JamStrip onOpen={() => nav.sheet("jam")} />
         {!online && (
           <div className="offline-note">
             <WifiOff size={16} />
@@ -2440,21 +2455,15 @@ export default function App() {
                   <strong>Temporizador de sueño</strong>
                   <p>Cierre gradual de 15 segundos</p>
                 </div>
-                <select
-                  aria-label="Temporizador de sueño"
-                  value={sleep.mode === "track" ? "track" : sleep.mode === "minutes" ? sleep.minutes : 0}
-                  onChange={(e) =>
-                    void chooseSleep(e.target.value === "track" ? "track" : Number(e.target.value))
-                  }
+                <button
+                  className="pick-button"
+                  aria-haspopup="dialog"
+                  aria-label={`Temporizador de sueño: ${sleep.mode === "track" ? "al terminar la canción" : sleep.mode === "minutes" ? `${sleep.minutes} minutos` : "apagado"}`}
+                  onClick={() => nav.sheet("sleep")}
                 >
-                  <option value="0">Off</option>
-                  {sleepChoices.map((n) => (
-                    <option value={n} key={n}>
-                      {n} min
-                    </option>
-                  ))}
-                  <option value="track">Al terminar la canción</option>
-                </select>
+                  {sleep.mode === "track" ? "Al terminar" : sleep.mode === "minutes" ? `${sleep.minutes} min` : "Apagado"}
+                  <ChevronDown size={16} />
+                </button>
               </div>
               <label className="setting-label setting-toggle">
                 <Vibrate size={21} />
@@ -2472,12 +2481,7 @@ export default function App() {
                   }}
                 />
               </label>
-              <details className="settings-fold">
-              <summary>
-                <Mic size={21} />
-                <span><strong>Voz y permisos</strong><small>Control por voz, reconocimiento y micrófono</small></span>
-                <ChevronDown size={18} className="fold-chevron" />
-              </summary>
+              <Fold icon={<Mic size={21} />} title="Voz y permisos" hint="Control por voz, reconocimiento y micrófono">
               <button
                 className="setting-label setting-button"
                 onClick={() => void listen()}
@@ -2545,18 +2549,13 @@ export default function App() {
                 </div>
                 <ArrowUpRight size={18} />
               </button>
-              </details>
+              </Fold>
             </div>
             <div className="section-heading">
               <h2>Tu MURMUR</h2>
             </div>
             <UpdateCard notify={notify} />
-            <details className="settings-fold advanced-fold">
-            <summary>
-              <ShieldCheck size={21} />
-              <span><strong>Avanzado</strong><small>Modelo sin conexión, diagnóstico y respaldo</small></span>
-              <ChevronDown size={18} className="fold-chevron" />
-            </summary>
+            <Fold className="advanced-fold" icon={<ShieldCheck size={21} />} title="Avanzado" hint="Modelo sin conexión, diagnóstico y respaldo">
             <div className="settings-section model-section">
               <button
                 className="setting-label setting-button"
@@ -2634,7 +2633,7 @@ export default function App() {
                 }}
               />
             </div>
-            </details>
+            </Fold>
             <p className="privacy-note">
               <ShieldCheck size={16} />
               Biblioteca y ajustes guardados en este dispositivo · MURMUR {APP_VERSION}
@@ -2976,7 +2975,7 @@ export default function App() {
                   <AudioLines size={18} />
                   Mezclar ahora
                 </button>
-                {isNative && <JamButton onOpen={() => nav.sheet("jam")} />}
+                {isNative && <JamButton onOpen={() => nav.sheet("jam-start")} />}
               </div>
               <p className="mix-mode-note">
                 Mezcla automática · {modes.find((m) => m.value === state.mode)?.label}
@@ -3269,7 +3268,7 @@ export default function App() {
               {shareTarget ? (
                 <ShareOptions track={shareTarget} notify={notify} onDone={() => nav.close("sheet", "share")} />
               ) : jamSheet ? (
-                <JamPanel notify={notify} onClose={() => nav.close("sheet", "jam")} />
+                <JamPanel key={jamInvitation ? "invite" : "own"} notify={notify} start={jamStart} invite={jamInvitation} onClose={() => nav.close("sheet")} />
               ) : sleepSheet ? (
                 <>
                   <h2>Temporizador de sueño</h2>
@@ -3563,7 +3562,7 @@ export default function App() {
       </AnimatePresence>
       <AnimatePresence>
         {welcome && (
-          <Welcome notify={notify} youtubeConnected={!!status.youtubeSession} spotifyConnected={!!status.spotify}
+          <Welcome notify={notify} status={status}
             onDone={() => { setWelcome(false); setTab("home"); }} />
         )}
       </AnimatePresence>
