@@ -6,6 +6,7 @@ import { db } from "./db";
 import { SelectionTimer } from "./PlaybackMetrics";
 import { blockUpload, isBlocked } from "./blockedUploads";
 import { otherSource } from "./otherSource";
+import { videoIdFromPath } from "./offlineFiles";
 import { prefetchAudio } from "./prefetch";
 import { anotherVersion, bridged, restSpotify, spotifyViaYouTube, youtubeTwin } from "./spotifyBridge";
 import { notePlatform, onSpotify, shareOut } from "./platforms";
@@ -502,11 +503,43 @@ export class AudioOrchestrator {
     this.originalOrder = [];
     await this.playCurrent();
   }
+  /** Files on this phone, by song (the library tells it): the queue may have been made before the download. */
+  private downloaded: ReadonlyMap<string, string> = new Map();
+  setDownloads(files: ReadonlyMap<string, string>) {
+    this.downloaded = files;
+    if (this.localUpcoming()) this.syncQueue();
+  }
+  /** The entry as it plays with its file: a downloaded song sounds from the phone, whatever its platform. */
+  private local(entry: QueueItem): QueueItem {
+    const path = this.downloaded.get(entry.id) ?? (entry.source === "spotify" ? entry.offlinePath : undefined);
+    const videoId = videoIdFromPath(path);
+    if (!path || !videoId || this.reopened === entry.queueId) return entry;
+    if (entry.source === "spotify") return { ...bridged(entry, { videoId, title: entry.title, artist: entry.artist, duration: entry.duration }), offlinePath: path };
+    // Another upload chosen for this entry is not the downloaded one.
+    if (entry.offlinePath === path || (entry.videoId && entry.videoId !== videoId && !isBlocked(entry.videoId))) return entry;
+    return { ...entry, offlinePath: path };
+  }
+  private localUpcoming() {
+    const ending = this.state.duration > 0 && this.state.duration - this.state.position < 25;
+    const from = this.state.index + (ending ? 2 : 1);
+    let changed = false;
+    const queue = this.state.queue.map((entry, i) => {
+      if (i < from) return entry;
+      // The file was removed: it plays online again.
+      const gone = entry.source === "youtube" && entry.offlinePath && !this.downloaded.has(entry.id);
+      const next = gone ? { ...entry, offlinePath: undefined } : this.local(entry);
+      changed ||= next !== entry;
+      return next;
+    });
+    if (changed) this.update({ queue });
+    return changed;
+  }
   /**
    * Gets the next songs ready. Without Spotify's player, its songs get their YouTube Music twin. With
    * it, what MURMUR added is shared between both platforms; what the listener chose stays as it is.
    */
   private async bridgeUpcoming(count = 4) {
+    const localized = this.downloaded.size > 0 && this.localUpcoming();
     const generation = this.generation;
     const start = this.state.index + 1;
     // The next song may already be loading for the mix: it is left alone near the end of this one.
@@ -516,7 +549,7 @@ export class AudioOrchestrator {
     const movable = (t: QueueItem) => !!(t.smart || t.continuation) && !t.userQueued && !t.jamGuest && !t.saved && !t.offlinePath && !t.platformSet;
     const wanted = viaYouTube ? upcoming.map(() => "youtube" as const)
       : shareOut(upcoming.map((t) => movable(t) ? undefined : t.source === "spotify" ? "spotify" : "youtube"));
-    let changed = false;
+    let changed = localized;
     for (const [i, entry] of upcoming.entries()) {
       if (!viaYouTube && !movable(entry)) continue;
       if (viaYouTube && entry.source !== "spotify") continue;
@@ -585,6 +618,16 @@ export class AudioOrchestrator {
         throw new Error(
           "La reproducción requiere la app Android. Puedes explorar y gestionar tu biblioteca aquí.",
         );
+      if (!retry || !("offlinePath" in retry)) {
+        const file = this.local(track);
+        if (file !== track) {
+          track = file;
+          const queue = [...this.state.queue];
+          queue[this.state.index] = track;
+          this.update({ queue });
+          this.selection.start(track.queueId, track.source);
+        }
+      }
       if (track.source === "spotify" && (spotifyViaYouTube() || this.twinOnce === track.queueId)) {
         // YouTube Music's twin first, then any other upload of the same song.
         const twin = (await youtubeTwin(track).catch(() => undefined)) ?? (await anotherVersion(track));

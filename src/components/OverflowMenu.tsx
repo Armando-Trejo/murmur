@@ -26,7 +26,7 @@ export function OverflowMenu({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [place, setPlace] = useState<{ top?: number; bottom?: number; right: number }>({ right: 12 });
+  const [place, setPlace] = useState<{ top?: number; bottom?: number; right: number; maxHeight?: number }>({ right: 12 });
   const reduced = useReducedMotion();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -41,8 +41,8 @@ export function OverflowMenu({
     const right = Math.max(8, window.innerWidth - rect.right);
     const below = window.innerHeight - rect.bottom;
     setPlace(below < 320 && rect.top > below
-      ? { bottom: window.innerHeight - rect.top + 6, right }
-      : { top: rect.bottom + 6, right });
+      ? { bottom: window.innerHeight - rect.top + 6, right, maxHeight: Math.min(480, rect.top - 60) }
+      : { top: rect.bottom + 6, right, maxHeight: Math.min(480, below - 18) });
   }, [open]);
   useEffect(() => {
     if (!open) return;

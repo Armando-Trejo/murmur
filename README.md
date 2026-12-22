@@ -45,6 +45,7 @@ MURMUR junta en una sola app la música que tienes en **Spotify** y en **YouTube
 - **Letras sincronizadas.** La línea que suena se ilumina; toca una para saltar a ese momento.
 - **Pantalla musical.** Un visualizador que se mueve con el audio y los colores de la portada.
 - **Widget.** Controla lo que suena desde la pantalla de inicio.
+- **Descarga playlists, álbumes y canciones.** Toca Descargar y escúchalos sin conexión, también los de Spotify. Lo que falta sigue solo al volver la señal.
 - **Descargas inteligentes.** Guarda lo que más escuchas solo cuando estás en Wi‑Fi, para oírlo sin datos.
 - **Se actualiza sola.** La app te avisa cuando hay versión nueva y la instala desde adentro.
 

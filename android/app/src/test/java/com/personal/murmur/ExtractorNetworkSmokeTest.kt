@@ -34,6 +34,18 @@ class ExtractorNetworkSmokeTest {
             assertEquals(1024,response.body!!.byteStream().readNBytes(1024).size)
         }
     }
+    /** A whole song saved the way the app does it: complete and with its real size. */
+    @Test fun aWholeSongIsSavedOnDisk() {
+        assumeTrue("Opt-in live network smoke", System.getProperty("murmur.networkSmoke") == "true")
+        NativeNetwork.init()
+        val directory = java.nio.file.Files.createTempDirectory("murmur").toFile()
+        try {
+            val started = System.currentTimeMillis()
+            val file = OfflineDownload.save(directory, "9PnOG67flRA", "prueba")
+            println("DESCARGA ${file.name} ${file.length()} bytes en ${System.currentTimeMillis() - started} ms")
+            assertTrue(file.length() > 1_500_000)
+        } finally { directory.deleteRecursively() }
+    }
     /**
      * YouTube can serve the first megabyte of a link (about a minute) and then answer 403. Reads every
      * source at several points of the song: what is refused past the first minute shows up here.

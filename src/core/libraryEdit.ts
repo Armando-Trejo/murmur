@@ -1,6 +1,7 @@
-import { Audio, isNative } from "../native";
+import { isNative } from "../native";
 import { db, playlistTracks, saveTrack } from "./db";
 import { normalize } from "./FanUploadParser";
+import { dropFile } from "./offlineFiles";
 import type { ArtSnapshot, Playlist, QueueItem } from "./types";
 
 /**
@@ -231,7 +232,7 @@ export async function addSongs(playlistId: string, songs: QueueItem[]) {
 }
 
 /** What only means something while a song waits in the queue. */
-function stripQueueFields(song: QueueItem): QueueItem {
+export function stripQueueFields(song: QueueItem): QueueItem {
   const { queueId: _q, userQueued: _u, smart: _s, continuation: _c, mood: _m, moodKey: _k, moodAsked: _a, ...rest } = song;
   return rest;
 }
@@ -324,6 +325,6 @@ export async function deleteSong(id: string) {
   const holders = new Set([...lists.filter((p) => p.trackIds.includes(id)).map((p) => p.id), ...overrides.map((o) => o.spotify_playlist_id)]);
   for (const playlistId of holders) await removeSongs(playlistId, [id]);
   const latest = (await db.tracks.get(id)) ?? stored;
-  if (latest.offlinePath && isNative) await Audio.deleteOfflineAudio({ path: latest.offlinePath }).catch(() => {});
+  if (latest.offlinePath && isNative) await dropFile(id, latest.offlinePath);
   await db.tracks.put({ ...latest, saved: false, unliked: true, deleted: true, offlinePath: undefined });
 }

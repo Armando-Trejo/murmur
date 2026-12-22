@@ -1,6 +1,7 @@
 import { db } from "./db";
 import { Audio, isNative } from "../native";
 import { isLiked } from "./libraryEdit";
+import { videoIdFromPath } from "./offlineFiles";
 import { bridged, spotifyViaYouTube, type YouTubeSong } from "./spotifyBridge";
 import type { Playlist, QueueItem } from "./types";
 
@@ -57,6 +58,9 @@ const slim = (t: QueueItem): AutoTrack => ({
 export function carTrack(t: QueueItem, viaYouTube: boolean, twin?: YouTubeSong | null): AutoTrack | undefined {
   if (t.deleted) return undefined;
   if (t.source !== "spotify") return t.videoId || t.offlinePath ? slim(t) : undefined;
+  // Downloaded: it plays from the phone, with or without signal.
+  const local = videoIdFromPath(t.offlinePath);
+  if (local) return { ...slim(t), source: "youtube", videoId: local, bridgedFrom: "spotify" };
   if (!viaYouTube) return t.spotifyUri ? slim(t) : undefined;
   if (!twin) return undefined;
   return { ...slim(bridged(t, twin)), bridgedFrom: "spotify" };

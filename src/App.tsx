@@ -139,6 +139,8 @@ import {
   removeSongs, setCover, unlikeSong,
 } from "./core/libraryEdit";
 import { uniqueSongs } from "./core/dedupe";
+import { CollectionDownloadButton, CollectionDownloadLine, DownloadMark, DownloadsCard, SongDownloadAction, songsText } from "./components/Downloads";
+import { downloadSongs, getDownloads, onDownloadsFinished, removeDownloads, resumeDownloads, retryFailed, useDownloads, waitForWifi } from "./core/downloads";
 import { SmartDownloadsSetting } from "./components/SmartDownloadsSetting";
 import { runSmartDownloads } from "./core/smartDownloads";
 import type { CustomArtwork } from "./core/types";
@@ -440,6 +442,11 @@ export default function App() {
   }, [sheetOpen]);
   const storedTracks = useLiveQuery(() => db.tracks.toArray(), [], []);
   const allTracks = useMemo(() => storedTracks.filter((t) => !t.deleted), [storedTracks]);
+  const offlineFiles = useMemo(() => new Map(allTracks.flatMap((t) => (t.offlinePath ? [[t.id, t.offlinePath] as const] : []))), [allTracks]);
+  const downloads = useDownloads();
+  const shownSongs = useRef(new Set<string>());
+  // The queue plays the file of what is downloaded, also if it was queued before.
+  useEffect(() => { if (storedTracks.length) player.setDownloads(offlineFiles); }, [offlineFiles]);
   const likedIds = useMemo(() => new Set(allTracks.filter(isLiked).map((t) => t.id)), [allTracks]);
   // Create, edit, add songs and confirm deletions of the library.
   const [editor, setEditor] = useState<EditorTarget>();
@@ -619,6 +626,20 @@ export default function App() {
     const hourly = setInterval(run, 3_600_000);
     window.addEventListener("online", run);
     return () => { clearTimeout(first); clearInterval(hourly); window.removeEventListener("online", run); };
+  }, []);
+  useEffect(() => {
+    // What was left downloading goes on when MURMUR opens again.
+    const start = setTimeout(() => void resumeDownloads().catch(() => {}), 2500);
+    const off = onDownloadsFinished(({ done, failed, reason, ids, full }) => {
+      // The open playlist already says it under its buttons.
+      const lostIds = [...getDownloads().songs.keys()];
+      if (!full && [...ids, ...lostIds].every((id) => shownSongs.current.has(id)))
+        return setToast((text) => (text.startsWith("Descargando con datos") ? "" : text));
+      if (!failed) return notify(done === 1 ? "Descarga lista: suena sin conexión." : `Listo: ${songsText(done)} en el teléfono.`, "success");
+      const lost = full && reason ? reason : failed === 1 && !done ? reason || "No se pudo descargar la canción." : `${done ? songsText(done) + (done === 1 ? " lista; " : " listas; ") : ""}${failed} sin descargar.`;
+      notify(lost, "error", { label: "Reintentar", run: () => void retryFailed() });
+    });
+    return () => { clearTimeout(start); off(); };
   }, []);
   const reduced = useReducedMotion();
   const modalRef = useRef<HTMLDivElement>(null);
@@ -1213,17 +1234,27 @@ export default function App() {
       notify("Respaldo preparado para descargar.", "success");
     }
   }
-  async function download(track: QueueItem) {
-    if (!isNative) throw new Error("La descarga de audio requiere Android.");
-    if (!track.videoId)
-      throw new Error("Spotify gestiona sus descargas en la app oficial.");
-    notify("Descargando audio…");
-    const { path } = await Audio.downloadOfflineAudio({
-      videoId: track.videoId,
-      fileName: track.title,
-    });
-    await saveTrack({ ...track, offlinePath: path });
-    notify("Descarga completada. Audio disponible sin conexión.", "success");
+  /** Downloads songs of any platform; on mobile data it says so and offers to wait for Wi-Fi. */
+  async function download(tracks: QueueItem[], name: string) {
+    const added = await downloadSongs(tracks);
+    if (!added) return notify("Ya está en el teléfono o en camino.", "success");
+    haptic("confirm");
+    const metered = (await Audio.networkState().catch(() => undefined))?.metered;
+    const what = tracks.length === 1 ? `«${name}»` : `${songsText(added)} de «${name}»`;
+    const seconds = tracks.reduce((sum, t) => sum + (offlineFiles.has(t.id) ? 0 : t.duration || 210), 0);
+    if (metered) notify(`Descargando con datos móviles: unos ${Math.max(1, Math.round((seconds * 16.5) / 1000))} MB.`, "info", { label: "Solo con Wi-Fi", run: () => void waitForWifi() });
+    else if (tracks.length === 1) notify(`Descargando ${what}.`);
+  }
+  async function downloadCollection() {
+    if (!activePlaylist) return;
+    const data = collection?.data;
+    if (feedLink && data) {
+      // Without signal only the library opens: what is downloaded is saved there.
+      const saved = await saveCollection(data);
+      nav.push({ view: "library", playlistId: saved.id }, true);
+      return download(data.items, saved.title);
+    }
+    return download(displayedPlaylistItems, activePlaylist.title);
   }
   const songRow = (
     track: QueueItem,
@@ -1266,7 +1297,7 @@ export default function App() {
           <span>
             <Badge source={track.source} />
             {track.artist}
-            {track.offlinePath && <Download size={12} />}
+            <DownloadMark id={track.id} ready={offlineFiles.has(track.id)} />
           </span>
         </span>
         {current?.id === track.id && state.playing ? (
@@ -1345,9 +1376,9 @@ export default function App() {
   const libraryDownloads = useMemo(
     () =>
       libraryHome && libraryFilter === "Descargas"
-        ? sortSongs(tracks.filter((t) => t.offlinePath), downloadSort, songOrderContext)
+        ? sortSongs(allTracks.filter((t) => t.offlinePath), downloadSort, songOrderContext)
         : [],
-    [libraryHome, libraryFilter, tracks, downloadSort, songOrderContext],
+    [libraryHome, libraryFilter, allTracks, downloadSort, songOrderContext],
   );
   const categorySongs = libraryFilter === "Descargas" ? libraryDownloads : librarySongs;
   const categorySongMatches = useMemo(
@@ -1422,7 +1453,7 @@ export default function App() {
   const welcomeTrack = current || recent[0] || tracks[0];
   const welcomeTone = useArtworkTone(artworkFor(welcomeTrack));
   useEffect(() => prefetchAudio([welcomeTrack], 1), [welcomeTrack?.id]);
-  const hasDownloads = tracks.some((t) => t.offlinePath);
+  const hasDownloads = offlineFiles.size > 0 || downloads.songs.size > 0;
   const isAlbum = activePlaylist?.kind === "album" || !!feedId?.startsWith("MPREb");
   const collectionArt = activePlaylist
     ? artworkFor(activePlaylist) || artworkFor(displayedPlaylistItems[0])
@@ -1466,6 +1497,10 @@ export default function App() {
   };
   const collectionNoun = activePlaylist?.kind === "album" ? "álbum" : "playlist";
   const likedInCollection = displayedPlaylistItems.filter((t) => likedIds.has(t.id)).length;
+  shownSongs.current = new Set(activePlaylist ? displayedPlaylistItems.map((t) => t.id) : []);
+  const downloadedHere = displayedPlaylistItems.filter((t) => offlineFiles.has(t.id)).map((t) => t.id);
+  const removeCollectionDownloads = () =>
+    activePlaylist && setEditor({ type: "remove-downloads", ids: [...new Set(downloadedHere)], name: activePlaylist.title });
   const collectionMenu: MenuEntry[] = activePlaylist
     ? [
         { label: "Añadir todo a la cola", icon: <ListPlus size={18} />, disabled: !displayedPlaylistItems.length,
@@ -1474,6 +1509,9 @@ export default function App() {
             haptic("confirm");
             notify(`${displayedPlaylistItems.length} canciones añadidas a la cola`);
           } },
+        ...(downloadedHere.length
+          ? [{ label: "Quitar descargas", icon: <Trash2 size={18} />, hint: `${songsText(downloadedHere.length)} en el teléfono`, onSelect: removeCollectionDownloads }]
+          : []),
         ...(!feedLink && !isAutoList(activePlaylist.id)
           ? ([{ label: "Añadir canciones", icon: <Plus size={18} />, onSelect: () => setEditor({ type: "add", id: activePlaylist.id }) },
               { label: "Editar " + collectionNoun, icon: <Pencil size={18} />, hint: activePlaylist.kind === "album" ? "Nombre, artista y año" : "Nombre",
@@ -2154,6 +2192,13 @@ export default function App() {
                     >
                       <Shuffle size={21} />
                     </motion.button>
+                    <CollectionDownloadButton
+                      tracks={displayedPlaylistItems}
+                      onPhone={(id) => offlineFiles.has(id)}
+                      noun={isAlbum ? "álbum" : "playlist"}
+                      onDownload={() => void guard(downloadCollection)}
+                      onRemove={removeCollectionDownloads}
+                    />
                     {collection?.data && (
                       <motion.button
                         whileTap={{ scale: 0.9 }}
@@ -2175,6 +2220,7 @@ export default function App() {
                     )}
                     <OverflowMenu label="Más opciones de la colección" entries={collectionMenu} />
                   </div>
+                  <CollectionDownloadLine tracks={displayedPlaylistItems} onPhone={(id) => offlineFiles.has(id)} />
                 </motion.header>
                 {displayedPlaylistItems.length > 8 && (
                   <label className="collection-search">
@@ -2336,6 +2382,7 @@ export default function App() {
                       </>
                     ) : (
                       <>
+                        {filter === "Descargas" && <DownloadsCard />}
                         {categorySongs.length > 0 && (
                           <LibraryToolbar
                             count={songsLabel(categorySongs.length)}
@@ -2376,7 +2423,7 @@ export default function App() {
                       </>
                     )}
                     {(filter === "Descargas"
-                      ? !tracks.some((t) => t.offlinePath)
+                      ? !hasDownloads
                       : filter !== "Playlists" && !tracks.length) && (
                       <div className="empty-state">
                         <Library size={42} />
@@ -2387,7 +2434,7 @@ export default function App() {
                         </h2>
                         <p>
                           {filter === "Descargas"
-                            ? "Descarga audio desde el menú de una canción de YouTube."
+                            ? "Abre una playlist o un álbum y toca Descargar, o hazlo desde el menú ⋮ de cualquier canción."
                             : "Guarda canciones con + o conecta tus cuentas para importar tu biblioteca."}
                         </p>
                         <button
@@ -3410,6 +3457,25 @@ export default function App() {
                       Reproducir ahora
                     </button>
                   )}
+                  <SongDownloadAction
+                    track={(actionTrack || shared)!}
+                    ready={offlineFiles.has((actionTrack || shared)!.id)}
+                    onDownload={() => {
+                      const track = (actionTrack || shared)!;
+                      setActionTrack(undefined);
+                      setShared(undefined);
+                      void guard(() => download([track], track.title));
+                    }}
+                    onRemove={() => {
+                      const track = (actionTrack || shared)!;
+                      setActionTrack(undefined);
+                      setShared(undefined);
+                      void guard(async () => {
+                        await removeDownloads([track.id]);
+                        notify(offlineFiles.has(track.id) ? "Descarga quitada; la canción suena con internet." : "Descarga detenida.");
+                      });
+                    }}
+                  />
                   {actionTrack && (
                     <button
                       className="sheet-action"
@@ -3485,18 +3551,6 @@ export default function App() {
                   {(actionTrack||shared)?.album&&<button className="sheet-action" onClick={()=>void guard(()=>openTrackAlbum((actionTrack||shared)!))}><Library size={20}/>Ver álbum</button>}
                   {(actionTrack || shared)?.source === "youtube" && (
                     <>
-                      <button
-                        className="sheet-action"
-                        onClick={() => {
-                          const track = (actionTrack || shared)!;
-                          setActionTrack(undefined);
-                          setShared(undefined);
-                          void guard(() => download(track));
-                        }}
-                      >
-                        <Download size={20} />
-                        Descargar offline
-                      </button>
                       <button
                         className="sheet-action"
                         onClick={() =>

@@ -3,6 +3,7 @@ import { Check, X } from "lucide-react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { db, playlistTracks } from "../core/db";
+import { removeDownloads } from "../core/downloads";
 import { haptic } from "../core/haptics";
 import { normalize } from "../core/FanUploadParser";
 import {
@@ -17,6 +18,7 @@ export type EditorTarget =
   | { type: "collection"; id: string }
   | { type: "add"; id: string }
   | { type: "delete-collection"; id: string }
+  | { type: "remove-downloads"; ids: string[]; name: string }
   | { type: "unlike"; id: string; count: number }
   | { type: "song"; id: string }
   | { type: "delete-song"; id: string };
@@ -109,6 +111,13 @@ export function LibraryEditor({
       <Confirm busy={busy} label={"Eliminar " + noun} onCancel={onClose}
         text={`Se quita de MURMUR. Sus canciones en Guardadas se quedan ahí${playlist.source === "hybrid" ? "" : " y en Spotify o YouTube no cambia nada"}.`}
         onConfirm={() => void run(async () => { await deleteCollection(id); onDeletedCollection(); }, kind === "album" ? "Álbum eliminado" : "Playlist eliminada")} />
+    );
+  } else if (target.type === "remove-downloads") {
+    title = "¿Quitar la descarga?";
+    body = (
+      <Confirm busy={busy} label={target.ids.length === 1 ? "Quitar la descarga" : `Quitar ${target.ids.length} descargas`} onCancel={onClose}
+        text={`Libera el espacio de «${target.name}» en el teléfono. ${target.ids.length === 1 ? "La canción sigue en tu biblioteca y suena" : "Las canciones siguen en tu biblioteca y suenan"} con internet.`}
+        onConfirm={() => void run(() => removeDownloads(target.ids), "Listo: espacio liberado.")} />
     );
   } else if (target.type === "unlike") {
     title = "¿Quitar de Guardadas?";

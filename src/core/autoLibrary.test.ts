@@ -10,6 +10,9 @@ describe("Android Auto library", () => {
   it("keeps YouTube songs the car can start and drops the rest", () => {
     expect(carTrack(song({ videoId: "abc" }), true)?.videoId).toBe("abc");
     expect(carTrack(song({}), true)).toBeUndefined();
+    // Downloaded: from the phone, also with Spotify's own player.
+    expect(carTrack(song({ source: "spotify", spotifyUri: "spotify:track:a", offlinePath: "/files/offline_tracks/a-abcdefghijk.m4a" }), false))
+      .toMatchObject({ source: "youtube", videoId: "abcdefghijk", bridgedFrom: "spotify" });
     expect(carTrack(song({ videoId: "abc", deleted: true }), true)).toBeUndefined();
   });
   it("plays Spotify songs the way MURMUR plays them", () => {

@@ -126,3 +126,42 @@ describe("the music goes on by itself", () => {
     expect(p.getSnapshot().errorCode).toBe("AUDIO_UNAVAILABLE");
   });
 });
+
+describe("downloaded songs", () => {
+  const file = (videoId: string) => `/files/offline_tracks/a-${videoId}.m4a`;
+  const video = "tw".padEnd(11, "x");
+  it("a Spotify song plays from its file, without asking for the network", async () => {
+    const p = new AudioOrchestrator();
+    p.continueAutomatically = false;
+    await p.init();
+    p.setDownloads(new Map([["spotify:track:a", file(video)]]));
+    void p.playList([spotify("a"), song("b")]);
+    await tick();
+    expect(m.Audio.extractAndPlay).toHaveBeenLastCalledWith(expect.objectContaining({ id: "spotify:track:a", source: "youtube", videoId: video, offlinePath: file(video) }));
+    expect(m.Auth.playSpotify).not.toHaveBeenCalled();
+    expect(m.Auth.youtubeSongs).not.toHaveBeenCalled();
+  });
+  it("one downloaded while it waits in the queue will sound from the phone", async () => {
+    const p = await playing([song("a"), song("b"), spotify("c")]);
+    p.setDownloads(new Map([["yt:b", file("b".padEnd(11, "x"))], ["spotify:track:c", file(video)]]));
+    expect(p.getSnapshot().queue[1].offlinePath).toBe(file("b".padEnd(11, "x")));
+    expect(p.getSnapshot().queue[2]).toMatchObject({ source: "youtube", videoId: video, bridgedFrom: "spotify" });
+    p.setDownloads(new Map());
+    expect(p.getSnapshot().queue[1].offlinePath).toBeUndefined();
+  });
+  it("a file that is gone opens the same song online", async () => {
+    const p = new AudioOrchestrator();
+    p.continueAutomatically = false;
+    await p.init();
+    p.setDownloads(new Map([["yt:a", file("a".padEnd(11, "x"))]]));
+    void p.playList([song("a"), song("b")]);
+    await tick();
+    expect(m.Audio.extractAndPlay.mock.calls.at(-1)![0].offlinePath).toBeTruthy();
+    m.heard.onTrackError({ trackId: "yt:a", code: "AUDIO_NOT_FOUND" });
+    await tick(50);
+    expect(p.current?.title).toBe("a");
+    const last = m.Audio.extractAndPlay.mock.calls.at(-1)![0];
+    expect(last).toMatchObject({ id: "yt:a" });
+    expect(last.offlinePath).toBeUndefined();
+  });
+});

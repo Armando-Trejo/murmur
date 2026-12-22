@@ -10,7 +10,14 @@ Léelo primero si continúas MURMUR en otra PC u otra sesión. El detalle técni
 - No escribir contraseñas en formularios. Las sesiones de YouTube Music y Spotify las inicia él en el teléfono.
 - No inventar resultados: lo probado en el teléfono se dice como probado, y lo demás como no verificado.
 
-## Estado actual: 2.25.0 (code 50)
+## Estado actual: 2.26.0 (code 51)
+- **Descargas de playlists, álbumes y canciones** (`src/core/downloads.ts`, `src/components/Downloads.tsx`): una sola cola guardada en `downloads.queue`; sigue sola al volver la señal o al abrir MURMUR. Las de Spotify bajan su versión de YouTube y siguen siendo canciones de Spotify. Descargar no marca la canción en Guardadas.
+- **Parte nativa** (`OfflineDownload.kt`, `DownloadService.kt`): baja por bloques de 1 MB, renueva el enlace en el mismo byte y mantiene viva la descarga con una notificación propia (canal «Descargas»).
+- **La cola toca el archivo** aunque la canción se haya puesto antes de descargarla (`AudioOrchestrator.setDownloads`); si el archivo ya no está, abre en línea.
+- **Quitar** una descarga borra el archivo solo si ninguna otra canción lo usa, y las descargas inteligentes no la vuelven a bajar.
+- **Sin verificar en el teléfono:** la notificación de descarga, seguir con la pantalla apagada y la descarga real desde la app.
+
+## Antes: 2.25.0 (code 50)
 - **Entrar a una JAM desde la app** (`src/core/jamGuest.ts`, `src/components/JamGuest.tsx`): botón JAM en la barra de arriba → escanear el código (cámara propia, `jsqr`), pegar el enlace o abrirlo. Habla el mismo protocolo que la página web por los servidores MQTT públicos; en la misma red sin internet va por `Jam.guestRequest`. Al entrar se pausa lo propio, y guardar una canción la deja en la biblioteca de ese teléfono. La página web ofrece «Abrir en MURMUR».
 - **Conectar cuentas en la bienvenida** (`src/core/accounts.ts`): la bienvenida y Opciones comparten el mismo trabajo (abrir, esperar, importar, error), así que no pueden comportarse distinto. La ventana de sesión (`LoginSheet.kt`) se cierra sola en cuanto hay sesión.
 - **Componentes propios** (`OwnControls.kt`): barra de canción, avisos y ventana de sesión hechos en casa; fuera `SeekBar`, `Toast`, `Dialog` con título, selector de color, `<select>` y la barra de volumen del sistema.

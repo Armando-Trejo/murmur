@@ -167,14 +167,23 @@ class YouTubeAudioPlugin : Plugin() {
         call.resolve(JSObject().put("deleted", !file.exists() || file.delete()))
     }
     @PluginMethod fun downloadOfflineAudio(call: PluginCall) = async(call) {
-        val path = withContext(Dispatchers.IO) {
-            val id = call.getString("videoId") ?: error("Falta ID"); val stream = NativeNetwork.downloadableAudio(NativeNetwork.extract(id)); val directory = File(context.filesDir, "offline_tracks").apply { mkdirs() }
-            val suffix = if (stream.format?.suffix == "opus" || stream.format?.suffix == "webm") "webm" else "m4a"
-            val name = (call.getString("fileName") ?: id).replace(Regex("[^A-Za-z0-9_-]"), "_").take(80)
-            val target = File(directory, "$name-$id.$suffix"); val partial = File(directory, "$name-$id.part")
-            try { NativeNetwork.client.newCall(okhttp3.Request.Builder().url(stream.content).build()).execute().use { response -> check(response.isSuccessful) { "La descarga respondió ${response.code}" }; response.body?.byteStream()?.use { input -> partial.outputStream().use { output -> val buffer = ByteArray(65536); var total = 0L; while (true) { val n = input.read(buffer); if (n < 0) break; total += n; check(total <= 1024L*1024*1024) { "Archivo demasiado grande" }; output.write(buffer, 0, n) } } } ?: error("Audio vacío") }; check(partial.renameTo(target)); target.absolutePath } finally { partial.delete() }
-        }; JSObject().put("path", path)
+        val id = call.getString("videoId") ?: error("Falta ID")
+        val file = withContext(Dispatchers.IO) { OfflineDownload.save(OfflineDownload.directory(context.filesDir), id, call.getString("fileName") ?: id) }
+        JSObject().put("path", file.absolutePath)
     }
+    /** What is really on the phone: a restored library may name files that were on another one. */
+    @PluginMethod fun offlineFiles(call: PluginCall) = async(call) {
+        val paths = withContext(Dispatchers.IO) {
+            OfflineDownload.directory(context.filesDir).listFiles().orEmpty().filter { it.isFile && it.extension != "part" && it.length() > 0 }.map { it.absolutePath }
+        }
+        JSObject().put("paths", com.getcapacitor.JSArray(paths))
+    }
+    /** The quiet notification that keeps a long download alive with the screen off. */
+    @PluginMethod fun showDownloads(call: PluginCall) {
+        DownloadService.show(context, call.getString("title").orEmpty(), call.getInt("done") ?: 0, call.getInt("total") ?: 1)
+        call.resolve()
+    }
+    @PluginMethod fun hideDownloads(call: PluginCall) { DownloadService.stop(context); call.resolve() }
     @PluginMethod fun saveBackup(call: PluginCall) {
         val content = call.getString("content") ?: return call.reject("Respaldo vacío")
         if(BackupWriter.pending != null) return call.reject("Ya hay una exportación abierta")

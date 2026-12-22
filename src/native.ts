@@ -74,6 +74,11 @@ interface AudioBridge {
     videoId: string;
     fileName: string;
   }): Promise<{ path: string }>;
+  /** Files really on the phone (a restored library may name files of another one). */
+  offlineFiles(): Promise<{ paths: string[] }>;
+  /** Quiet notification that keeps a long download alive with the screen off. */
+  showDownloads(o: { title: string; done: number; total: number }): Promise<void>;
+  hideDownloads(): Promise<void>;
   /** minutes > 0 stops after that time, -2 at the end of the current track, 0 cancels. */
   setSleepTimer(o: { minutes: number }): Promise<void>;
   haptic(o: { kind: "tick" | "confirm" | "reject" }): Promise<void>;
