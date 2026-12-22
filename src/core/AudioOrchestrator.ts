@@ -1212,4 +1212,65 @@ export class AudioOrchestrator {
     }
   }
 }
-export const player = new AudioOrchestrator();
+const engine = new AudioOrchestrator();
+
+/**
+ * Somebody else's player seen through this one. While you are in a JAM the music plays on another
+ * phone, but the app has a single player: what it shows and what its buttons do is that phone's.
+ */
+export interface PlayerRemote {
+  view(): PlayerState;
+  playList(queue: QueueItem[], index?: number): Promise<void>;
+  enqueue(tracks: QueueItem | QueueItem[]): void;
+  toggle(): Promise<void>;
+  pause(): Promise<void>;
+  playCurrent(): Promise<void>;
+  next(): Promise<void>;
+  previous(): Promise<void>;
+  previousSong(): boolean;
+  seek(seconds: number): Promise<void>;
+  playQueueEntry(queueId: string): Promise<void>;
+  reorderUpcoming(ids: string[]): void;
+  mixNow(): Promise<void>;
+  cycleShuffle(): Promise<string>;
+}
+let remote: PlayerRemote | undefined;
+const watchers = new Set<() => void>();
+export const remoteChanged = () => watchers.forEach((l) => l());
+export function setRemote(next: PlayerRemote | undefined) {
+  remote = next;
+  remoteChanged();
+}
+/** This phone's own music, also while a JAM is on screen. */
+export const ownPlayer = engine;
+
+const shownState = () => (remote ? remote.view() : engine.getSnapshot());
+const subscribeShown = (listener: () => void) => {
+  const off = engine.subscribe(listener);
+  watchers.add(listener);
+  return () => { off(); watchers.delete(listener); };
+};
+const bound = new Map<unknown, unknown>();
+/**
+ * What the screens, the voice and the gestures use. The engine never goes through here: its own
+ * calls (a song that ends, the notification) always mean this phone's music.
+ */
+export const player = new Proxy(engine, {
+  get(target, key) {
+    if (key === "getSnapshot") return shownState;
+    if (key === "subscribe") return subscribeShown;
+    if (remote) {
+      const state = remote.view();
+      if (key === "current") return state.queue[state.index];
+      if (key === "nextTrack") return state.queue[state.index + 1];
+      if (key === "ahead") return Math.max(0, state.queue.length - 1 - state.index);
+      if (key === "autoUpcoming") return () => false;
+      if (key in remote) return remote[key as keyof PlayerRemote].bind(remote);
+    }
+    const value = Reflect.get(target, key, target);
+    if (typeof value !== "function") return value;
+    if (!bound.has(value)) bound.set(value, value.bind(target));
+    return bound.get(value);
+  },
+  set: (target, key, value) => Reflect.set(target, key, value, target),
+});

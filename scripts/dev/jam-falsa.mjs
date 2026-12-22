@@ -2,7 +2,7 @@
  * Un teléfono de mentira que lleva una JAM, para probar la entrada de invitados sin tocar el
  * teléfono de nadie: habla el mismo protocolo que JamRelay.kt por los servidores públicos.
  *   node scripts/dev/jam-falsa.mjs [segundos] [secreto]
- * El primer invitado que entra queda como DJ. Escribe en la primera línea el enlace.
+ * El primer invitado que entra queda como DJ (con SIN_DJ=1, nadie). Escribe en la primera línea el enlace.
  */
 import { webcrypto as c, randomBytes } from "node:crypto";
 const seconds = +(process.argv[2] ?? 600);
@@ -26,18 +26,18 @@ const found = [song(21, "Lamento Boliviano", "Enanitos Verdes", 222), song(22, "
 let playing = true, base = 63, since = Date.now(), djs = [], guests = new Set(), links = [];
 const position = () => Math.min(queue[0].duration, base + (playing ? (Date.now() - since) / 1000 : 0));
 const jump = (to) => { base = to; since = Date.now(); };
-const state = () => ({ active: true, playing, position: Math.round(position()), duration: queue[0].duration, current: queue[0], upcoming: queue.slice(1), guests: guests.size, play: 1, djs, at: Date.now() });
+const state = () => ({ active: true, playing, position: Math.round(position()), duration: queue[0].duration, current: queue[0], upcoming: queue.slice(1), guests: guests.size, play: 1, seek: 1, djs, at: Date.now() });
 async function publish(last) { const body = await seal("s", last ? { active: false, at: Date.now() } : state()); links.forEach((l) => l.send(topic + "/s", body, true)); }
 const OK = { status: 200, body: { ok: true } };
 function answer({ name, params = {}, body = {}, guest }) {
   const [id, called] = guest.split("|");
-  if (!guests.has(id)) { guests.add(id); if (!djs.length) djs = [id]; setTimeout(publish, 50); }
+  if (!guests.has(id)) { guests.add(id); if (!djs.length && !process.env.SIN_DJ) djs = [id]; setTimeout(publish, 50); }
   const at = queue.findIndex((s) => s.queueId === body.queueId);
   if (name === "hello") return { status: 200, body: { ok: true, now: Date.now() } };
   if (name === "search") return { status: 200, body: { results: found } };
   if (name === "links") return { status: 200, body: { id: params.id, links: [{ platform: "spotify", url: "https://open.spotify.com/track/x" }, { platform: "youtube", url: "https://music.youtube.com/watch?v=x" }] } };
   if (name === "lyrics") return { status: 200, body: { id: params.id, timed: Array.from({ length: 40 }, (_, i) => ({ time: i * 6, text: `Línea de ejemplo número ${i + 1}` })), plain: "" } };
-  if (name === "control") { if (body.action === "toggle") { jump(position()); playing = !playing; } else if (body.action === "next" && queue.length > 1) { queue.shift(); jump(0); } else jump(0); }
+  if (name === "control") { if (body.action === "toggle") { jump(position()); playing = !playing; } else if (body.action === "next" && queue.length > 1) { queue.shift(); jump(0); } else if (body.action === "seek") jump(body.position); else jump(0); }
   else if (name === "add") { const s = found.find((f) => f.key === body.key); if (!s) return { status: 400, body: { error: "Busca esa canción otra vez y añádela." } }; const { key: k, ...rest } = s; const added = { ...rest, queueId: "g" + Date.now(), guest: decodeURIComponent(called), guestId: id }; if (body.play) { queue = [added, ...queue.slice(1)]; jump(0); } else queue.splice(body.next ? 1 : 2, 0, added); }
   else if (name === "play") { if (at < 0) return { status: 400, body: { error: "Esa canción ya no está en la cola." } }; const kept = queue.slice(1, at).filter((s) => s.guestId); queue = [queue[at], ...kept, ...queue.slice(at + 1)]; jump(0); }
   else if (name === "move") { const [s] = queue.splice(at, 1); queue.splice(body.to + 1, 0, s); }

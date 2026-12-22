@@ -10,7 +10,13 @@ Léelo primero si continúas MURMUR en otra PC u otra sesión. El detalle técni
 - No escribir contraseñas en formularios. Las sesiones de YouTube Music y Spotify las inicia él en el teléfono.
 - No inventar resultados: lo probado en el teléfono se dice como probado, y lo demás como no verificado.
 
-## Estado actual: 2.26.0 (code 51)
+## Estado actual: 2.27.0 (code 52)
+- **La JAM es el reproductor de la app** (`src/core/jamPlayer.ts`): al ser invitado, `player` (`AudioOrchestrator.ts`) muestra y controla el teléfono anfitrión; `ownPlayer` es siempre la música propia. Mini reproductor, reproductor completo, cola, letra, voz y cualquier canción que se toque actúan sobre la JAM. Ya no hay franja ni pantalla aparte (`JamStrip` y `JamRoom` se quitaron); la hoja de la JAM solo dice quién eres y permite salir.
+- **DJ y demás invitados:** el DJ pausa, salta, adelanta y lo que toca suena; los demás añaden a la cola. Adelantar exige que el anfitrión también tenga 2.27 (`seek: 1` en el estado).
+- **El enlace abre la app** (App Links): `autoVerify` en el manifiesto y `https://armando-trejo.github.io/.well-known/assetlinks.json`, en el repositorio público `Armando-Trejo/Armando-Trejo.github.io`. **No borrar ese repositorio**; si cambia la llave de firma, hay que cambiar la huella ahí. La página de invitados además intenta abrir la app una vez por visita.
+- Con nombre ya guardado, el enlace entra directo al reproductor; la primera vez pide el nombre.
+
+## Antes: 2.26.0 (code 51)
 - **Descargas de playlists, álbumes y canciones** (`src/core/downloads.ts`, `src/components/Downloads.tsx`): una sola cola guardada en `downloads.queue`; sigue sola al volver la señal o al abrir MURMUR. Las de Spotify bajan su versión de YouTube y siguen siendo canciones de Spotify. Descargar no marca la canción en Guardadas.
 - **Parte nativa** (`OfflineDownload.kt`, `DownloadService.kt`): baja por bloques de 1 MB, renueva el enlace en el mismo byte y mantiene viva la descarga con una notificación propia (canal «Descargas»).
 - **La cola toca el archivo** aunque la canción se haya puesto antes de descargarla (`AudioOrchestrator.setDownloads`); si el archivo ya no está, abre en línea.

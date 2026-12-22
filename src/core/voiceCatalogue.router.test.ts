@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /* The catalogue exactly as the owner's phone gets it (26 nov 2026): no `popularity` anywhere. */
 const mock = vi.hoisted(() => ({ playList: vi.fn(async () => {}), request: vi.fn() }));
-vi.mock("./AudioOrchestrator", () => ({ player: { current: undefined, getSnapshot: () => ({ error: "", loading: false }), playList: mock.playList } }));
+vi.mock("./AudioOrchestrator", () => ({
+  setRemote: () => {}, remoteChanged: () => {}, ownPlayer: { subscribe: () => () => {}, getSnapshot: () => ({}) }, player: { current: undefined, getSnapshot: () => ({ error: "", loading: false }), playList: mock.playList } }));
 vi.mock("./db", () => ({
   db: {
     tracks: { count: async () => 0, toArray: async () => [], bulkGet: async () => [] },

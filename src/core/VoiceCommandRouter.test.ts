@@ -19,6 +19,7 @@ const mock = vi.hoisted(() => ({
   items: vi.fn(async () => []),
 }));
 vi.mock("./AudioOrchestrator", () => ({
+  setRemote: () => {}, remoteChanged: () => {}, ownPlayer: { subscribe: () => () => {}, getSnapshot: () => ({}) },
   player: {
     get current() {
       return mock.current;

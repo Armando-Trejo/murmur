@@ -28,11 +28,16 @@ import {
 import { offerVoiceChoices } from "./voiceChoices";
 import { moodByKey, type Mood } from "./moods";
 import { unlikeSong } from "./libraryEdit";
+import { jamGuest } from "./jamGuest";
+import { resolveJamTrack, takeJamAnswer } from "./jamPlayer";
 import { catalogueRank, exactName } from "./voiceCatalogue";
 import { affinity, getTaste } from "./taste";
 
 async function playbackResult(action: () => Promise<unknown>, message: string, note = "") {
+  takeJamAnswer();
   await action();
+  // In a JAM the other phone decides: what it answered is what is said.
+  if (jamGuest()) return takeJamAnswer() || message;
   const state = player.getSnapshot();
   if (state.error) throw new Error(state.error);
   return note + (state.loading ? "Preparando audio…" : message);
@@ -172,6 +177,7 @@ async function run(intent: ReturnType<typeof parseVoiceIntent>, save: (track: Qu
       const picks = await continuationPicks(player.getSnapshot().queue, now, 20);
       if (!picks.length) return "No encontré canciones parecidas ahora";
       player.enqueue(picks);
+      if (jamGuest()) return "Añadiendo canciones parecidas a la JAM";
       return `Agregué ${picks.length} canciones parecidas a «${now.title}»`;
     }
     case "shuffle": {
@@ -190,11 +196,12 @@ async function run(intent: ReturnType<typeof parseVoiceIntent>, save: (track: Qu
     case "unsave": {
       const now = player.current;
       if (!now) return "Primero reproduce una canción";
-      await unlikeSong(now.id);
+      await unlikeSong((await resolveJamTrack(now)).id);
       return `Quité «${now.title}» de Guardadas`;
     }
     case "restart":
       if (!player.current) return "Primero elige una canción";
+      if (jamGuest()) return playbackResult(() => player.seek(0), "Desde el principio");
       await player.seek(0);
       if (!player.getSnapshot().playing) await player.toggle();
       return "Desde el principio";
@@ -224,8 +231,7 @@ async function run(intent: ReturnType<typeof parseVoiceIntent>, save: (track: Qu
     }
     case "pause":
       if (!player.current) return "No hay una canción en reproducción";
-      await player.pause();
-      return "En pausa";
+      return playbackResult(() => player.pause(), "En pausa");
     case "resume":
       if (!player.current) return "Primero elige una canción";
       if (player.getSnapshot().playing)

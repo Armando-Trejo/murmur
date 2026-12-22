@@ -83,6 +83,8 @@ function snapshot() {
     guests: session?.guests.length ?? 0,
     // A DJ's tap plays the song: the page only offers it when the app knows how.
     play: 1,
+    // It can also move the song to another second.
+    seek: 1,
     djs: session?.guests.filter((g) => g.dj).map((g) => g.id) ?? [],
     at: Date.now(),
   };
@@ -287,6 +289,7 @@ async function handle(request: JamRequest): Promise<{ status: number; body: unkn
       if (action === "toggle") await player.toggle();
       else if (action === "next") await player.next();
       else if (action === "previous") await player.previous();
+      else if (action === "seek" && Number.isFinite(body.position)) await player.seek(Math.max(0, body.position));
       else return { status: 400, body: { error: "Acción desconocida" } };
       publish(true);
       return { status: 200, body: { ok: true } };

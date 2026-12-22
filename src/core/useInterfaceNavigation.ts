@@ -204,6 +204,12 @@ export function useInterfaceNavigation() {
       }
     },
     push: commit,
+    /** From a sheet or a page straight to the player: going back never shows that sheet again. */
+    enterPlayer: () => {
+      const { sheet, ...rest } = current.current;
+      if (sheet && rest.player) return close("sheet");
+      commit({ ...rest, player: true }, !!sheet);
+    },
     patch: (patch: Partial<InterfaceRoute>) =>
       commit({ ...current.current, ...patch }),
     close,

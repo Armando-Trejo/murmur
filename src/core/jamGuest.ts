@@ -30,6 +30,8 @@ export interface JamState {
   guests?: number;
   /** The phone understands "play this now". */
   play?: number;
+  /** The phone understands "go to this second". */
+  seek?: number;
   djs?: string[];
   at: number;
 }
@@ -202,7 +204,27 @@ export const refreshJam = () => transport?.refresh();
 export function jamToggle() {
   const state = session?.state;
   if (state) patch({ state: { ...state, position: jamPosition(state), at: Date.now() + clock, playing: !state.playing } });
-  return jamAsk("control", { body: { action: "toggle" } });
+  return jamAsk("control", { body: { action: "toggle" } }).catch((e) => {
+    // It never got there: the button goes back to what is really happening.
+    const now = session?.state;
+    if (state && now && now.playing !== state.playing && now.current?.queueId === state.current?.queueId)
+      patch({ state: { ...now, position: jamPosition(now), at: Date.now() + clock, playing: state.playing } });
+    throw e;
+  });
+}
+
+/** The row that was thrown out does not come back while the phone confirms. */
+export function jamRemove(queueId: string) {
+  const state = session?.state;
+  if (state) patch({ state: { ...state, upcoming: state.upcoming.filter((s) => s.queueId !== queueId) } });
+  return jamAsk("remove", { body: { queueId } });
+}
+
+/** The bar stays where the finger left it while the phone gets there. */
+export function jamSeek(position: number) {
+  const state = session?.state;
+  if (state) patch({ state: { ...state, position, at: Date.now() + clock } });
+  return jamAsk("control", { body: { action: "seek", position } });
 }
 
 if (typeof document !== "undefined")

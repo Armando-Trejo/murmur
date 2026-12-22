@@ -37,6 +37,7 @@ MURMUR junta en una sola app la música que tienes en **Spotify** y en **YouTube
 - **YouTube Music con tu cuenta.** Tus playlists, mixes, álbumes y recomendaciones.
 - **Inicio que se renueva.** Desliza hacia abajo y «Para ti» cambia: secciones según el ánimo, otras canciones al frente y otras de tus favoritas de Spotify.
 - **Recomendaciones de las dos plataformas.** MURMUR junta lo que escuchas en Spotify y en YouTube Music para elegir lo que sigue, el aleatorio y las playlists de «Hecho para ti», con música que aún no has oído.
+- **La JAM en tu propio reproductor.** Si ya tienes MURMUR, el enlace abre la app y la JAM se ve y se maneja en el reproductor de siempre: carátula, cola, letra y voz. Toca cualquier canción y se va a la JAM.
 - **JAM desde cualquier lugar.** Tus amigos abren un enlace o escanean un QR, sin instalar nada y sin estar en tu Wi‑Fi. Ven la carátula y la letra, añaden canciones (también pegando un enlace de Spotify o YouTube) y guardan las que les gusten. Lo que pongan no cambia tus recomendaciones, salvo que tú le des ♥.
 - **Compartir.** Manda el enlace de la canción de YouTube Music o de Spotify, según dónde esté.
 - **La música no se detiene.** Después de una canción suelta vienen otras afines a ese artista y a tu gusto, distintas cada vez, y la cola se rellena sola.

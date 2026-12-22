@@ -889,8 +889,14 @@ body:has(.sheet:not([hidden])){overflow:hidden}
   }
   // On an Android phone that has MURMUR, the same JAM opens in the app; without it, this page stays.
   if (secret && /Android/i.test(navigator.userAgent)) {
-    $("inApp").href = "intent://jam/" + secret + "#Intent;scheme=com.personal.murmur;package=com.personal.murmur;S.browser_fallback_url=" + encodeURIComponent("https://github.com/Armando-Trejo/murmur/releases/latest") + ";end";
+    const app = (fallback) => "intent://jam/" + secret + "#Intent;scheme=com.personal.murmur;package=com.personal.murmur;S.browser_fallback_url=" + encodeURIComponent(fallback) + ";end";
+    $("inApp").href = app("https://github.com/Armando-Trejo/murmur/releases/latest");
     $("inApp").hidden = false;
+    // The link itself already opens the app (App Links); this covers phones where Android has not checked it yet.
+    // Once per visit, and whoever does not have the app comes back to this same page ("?web").
+    let tried = /[?&]web\b/.test(location.search);
+    try { tried = tried || sessionStorage.getItem("murmur.jam.app") === secret; sessionStorage.setItem("murmur.jam.app", secret); } catch { tried = true; }
+    if (!tried) location.href = app(location.origin + location.pathname + "?web#" + secret);
   }
   if (!name) askName(); else if (!secret) hello();
   link.start();

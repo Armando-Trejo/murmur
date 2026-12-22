@@ -26,9 +26,10 @@
             <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
             <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="com.personal.murmur" android:host="oauth"/></intent-filter>
             <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="com.personal.murmur" android:host="oauth-return"/></intent-filter>
-            <!-- An invitation to a JAM opens in the app: from the guest page's button or, where the owner allows it, from the link itself. -->
+            <!-- An invitation to a JAM opens in the app: from the guest page's button and from the link itself.
+                 autoVerify checks https://armando-trejo.github.io/.well-known/assetlinks.json (repository Armando-Trejo.github.io) against the release key. -->
             <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="com.personal.murmur" android:host="jam"/></intent-filter>
-            <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https" android:host="armando-trejo.github.io" android:pathPrefix="/murmur/jam"/></intent-filter>
+            <intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https" android:host="armando-trejo.github.io" android:pathPrefix="/murmur/jam"/></intent-filter>
         </activity>
         <activity android:name=".MusicVisualActivity" android:exported="false" android:showWhenLocked="true" android:theme="@android:style/Theme.Material.NoActionBar"/>
         <activity android:name=".VoiceCaptureActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" android:theme="@style/Theme.MurmurVoice" android:excludeFromRecents="true"/>

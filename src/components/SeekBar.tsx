@@ -48,11 +48,14 @@ export function SeekBar({
   duration,
   playing,
   onError,
+  locked,
 }: {
   position: number;
   duration: number;
   playing: boolean;
   onError: (message: string) => void;
+  /** It only shows where the song is: in a JAM, the bar is the DJs' to move. */
+  locked?: boolean;
 }) {
   const [draft, setDraft] = useState<number>();
   const [scrubbing, setScrubbing] = useState(false);
@@ -78,7 +81,7 @@ export function SeekBar({
   };
   return (
     <>
-      <div className={"seek-wrap" + (scrubbing ? " scrubbing" : "") + (known ? "" : " unknown")}
+      <div className={"seek-wrap" + (scrubbing ? " scrubbing" : "") + (known ? "" : " unknown") + (locked ? " locked" : "")}
         style={{ "--seek-fraction": fraction.toFixed(5), "--seek-progress": `${fraction * 100}%` } as React.CSSProperties}>
         <input
           className="seek"
@@ -89,7 +92,7 @@ export function SeekBar({
           max={end}
           step="any"
           value={seconds}
-          disabled={!known}
+          disabled={!known || locked}
           onPointerDown={() => {
             dragging.current = true;
             setScrubbing(true);

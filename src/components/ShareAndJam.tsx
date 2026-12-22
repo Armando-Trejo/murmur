@@ -7,7 +7,7 @@ import { Voice, isNative } from "../native";
 import { shareLinks, shareTrack, type ShareLink } from "../core/share";
 import { jamSession, onJamChange, refreshJamAddress, setGuestDj, startJam, stopJam } from "../core/jam";
 import { readJamLink, type JamLink } from "../core/jamGuest";
-import { JamJoin, JamRoom, useJamGuest } from "./JamGuest";
+import { JamGuestCard, JamJoin, useJamGuest } from "./JamGuest";
 import { haptic } from "../core/haptics";
 import { settle } from "../core/motion";
 import type { QueueItem } from "../core/types";
@@ -119,7 +119,11 @@ const sameJam = (a: JamLink, b: JamLink) =>
  * Everything about JAMs in one sheet: start yours, join someone's or, once in, its room.
  * `start` goes straight to starting one (the player's button); `invite` is a link opened from outside.
  */
-export function JamPanel({ notify, onClose, start, invite }: { notify: Notify; onClose: () => void; start?: boolean; invite?: JamLink }) {
+export function JamPanel({ notify, onClose, start, invite, onEntered, onAdd, onLeave }: {
+  notify: Notify; onClose: () => void; start?: boolean; invite?: JamLink;
+  /** Inside: the app's player takes over. */
+  onEntered: () => void; onAdd: () => void; onLeave: () => void;
+}) {
   const hosting = useJam();
   const live = useJamGuest();
   // While the sheet closes it stays as it was: after "Salir", its invitation would walk right back in.
@@ -129,7 +133,7 @@ export function JamPanel({ notify, onClose, start, invite }: { notify: Notify; o
   const guest = present ? live : shown.current;
   const [mode, setMode] = useState<"choose" | "host" | "join">(invite ? "join" : start ? "host" : "choose");
   const own = readJamLink(hosting?.url ?? "");
-  if (guest && !(invite && !sameJam(invite, guest.link))) return <JamRoom session={guest} notify={notify} onClose={onClose} />;
+  if (guest && !(invite && !sameJam(invite, guest.link))) return <JamGuestCard session={guest} onAdd={onAdd} onLeave={onLeave} />;
   if (hosting && invite && !(own && sameJam(own, invite)))
     return (
       <div className="jam-panel jam-over">
@@ -142,7 +146,7 @@ export function JamPanel({ notify, onClose, start, invite }: { notify: Notify; o
     );
   if (hosting || mode === "host")
     return <JamHost notify={notify} onClose={onClose} onJoin={() => { setMode("join"); void stopJam(); }} />;
-  if (mode === "join") return <div className="jam-panel"><JamJoin invite={invite} notify={notify} onBack={invite ? undefined : () => setMode("choose")} /></div>;
+  if (mode === "join") return <div className="jam-panel"><JamJoin invite={invite} notify={notify} onEntered={onEntered} onBack={invite ? undefined : () => setMode("choose")} /></div>;
   return (
     <div className="jam-panel jam-choose">
       <div className="jam-head"><span className="jam-badge"><Radio size={14} /> JAM</span></div>
@@ -286,20 +290,6 @@ export function JamTopButton({ onOpen }: { onOpen: () => void }) {
   return (
     <button className={"icon-button jam-top" + (on ? " live" : "")} aria-label={on ? "Abrir la JAM" : "JAM: unirme o empezar una"} onClick={() => { haptic(); onOpen(); }}>
       <Radio size={22} />
-    </button>
-  );
-}
-
-/** While you are a guest in a JAM and look at the rest of MURMUR, one tap takes you back. */
-export function JamStrip({ onOpen }: { onOpen: () => void }) {
-  const guest = useJamGuest();
-  if (!guest) return null;
-  const song = guest.state?.current;
-  const text = guest.status === "ended" ? "La JAM terminó" : guest.status === "live" && song ? song.title + " · " + song.artist
-    : guest.status === "live" ? "Estás en la JAM" : guest.status === "missing" ? "No encuentro la JAM" : guest.status === "lost" ? "Reconectando con la JAM…" : "Entrando a la JAM…";
-  return (
-    <button className="jam-strip" onClick={() => { haptic(); onOpen(); }}>
-      <span className="jam-badge"><Radio size={13} /> JAM</span><b>{text}</b><ChevronRight size={18} />
     </button>
   );
 }

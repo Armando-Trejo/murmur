@@ -1,5 +1,8 @@
 import { readSongLink, songFromLink } from "./core/songLink";
-import { readJamLink, type JamLink } from "./core/jamGuest";
+import { amDj, guestName, jamAsk, joinJam, leaveJam, readJamLink, type JamLink, type JamLyrics } from "./core/jamGuest";
+import { canSeek, isJamEntry, isJamWait, NOT_DJ, onJamNotice, removeFromJam, resolveJamTrack } from "./core/jamPlayer";
+import { JAM_STATUS, useJamGuest } from "./components/JamGuest";
+import { jamSession } from "./core/jam";
 import { MotionGlyph } from "./components/MotionGlyph";
 import { motionMs, release, settle, settleCss, songStep } from "./core/motion";
 import { HomeFeed } from "./components/HomeFeed";
@@ -70,6 +73,7 @@ import {
   Car,
   Volume2,
   LogOut,
+  Users,
   ShieldCheck,
   ArrowUp,
   ArrowDown,
@@ -86,7 +90,7 @@ import {
   exportBackup,
   importBackup,
 } from "./core/db";
-import { player } from "./core/AudioOrchestrator";
+import { ownPlayer, player } from "./core/AudioOrchestrator";
 import {
   generateMix,
   getLyrics,
@@ -116,7 +120,7 @@ import { Cover } from "./components/Cover";
 import { ArtistProfile } from "./components/ArtistProfile";
 import { OverflowMenu, type MenuEntry } from "./components/OverflowMenu";
 import { ListPlus, Sparkles, Link as LinkIcon, ArrowDownUp, Share2, AudioWaveform } from "lucide-react";
-import { JamButton, JamPanel, JamStrip, JamTopButton, ShareOptions } from "./components/ShareAndJam";
+import { JamButton, JamPanel, JamTopButton, ShareOptions } from "./components/ShareAndJam";
 import { orderMusic, listeningStats, type MusicOrder } from "./core/musicOrder";
 import { PlayerBackdrop, useArtworkTone } from "./components/PlayerBackdrop";
 import { SyncedLyrics } from "./components/SyncedLyrics";
@@ -295,6 +299,11 @@ function Equalizer() {
 export default function App() {
   const state = useSyncExternalStore(player.subscribe, player.getSnapshot);
   const current = state.queue[state.index];
+  /** As a guest in a JAM, the same player shows and controls the other phone's music. */
+  const jam = useJamGuest();
+  const jamWait = isJamWait(current);
+  const jamDj = amDj(jam);
+  const jamMissing = jamWait && jam?.status === "missing";
   // The engine's real length wins over the catalogue's (a YouTube twin of a Spotify song differs).
   const length = state.duration > 0 ? state.duration : current?.duration > 0 ? current.duration : 0;
   const currentArtwork = artworkFor(current);
@@ -327,14 +336,30 @@ export default function App() {
   const [toastAction, setToastAction] = useState<{ label: string; run: () => void }>();
   const [query, setQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
+  const searchLeaving = useRef(0);
   const [provider, setProvider] = useState("all");
   const [results, setResults] = useState<QueueItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
 
   const [playlistItems, setPlaylistItems] = useState<QueueItem[]>([]);
-  const actionTrack =
+  /** The library's song behind an entry of the JAM's queue, once it was found (null: it could not be). */
+  const [jamSongs, setJamSongs] = useState<Record<string, QueueItem | null>>({});
+  const behind = (track: QueueItem) => (isJamEntry(track) ? jamSongs[track.id] ?? undefined : track);
+  const findBehind = async (entry: QueueItem) => {
+    if (!isJamEntry(entry)) return entry;
+    try {
+      const song = await resolveJamTrack(entry);
+      setJamSongs((known) => ({ ...known, [entry.id]: song }));
+      return song;
+    } catch (e) {
+      setJamSongs((known) => ({ ...known, [entry.id]: null }));
+      throw e;
+    }
+  };
+  const sheetSong =
     nav.route.sheet?.kind === "actions" ? nav.route.sheet.track : undefined;
+  const actionTrack = sheetSong && (behind(sheetSong) ?? sheetSong);
   const playlistPicker =
     nav.route.sheet?.kind === "picker"
       ? nav.route.sheet.track
@@ -378,6 +403,18 @@ export default function App() {
     current.artist, current.duration]) : "";
   const lyricsState = lyricLookup?.key === lyricKey ? lyricLookup : undefined;
   const lyrics = lyricsState?.result?.timed ?? [];
+  const reduced = useReducedMotion();
+  // On a phone the lyrics open below the edge: bring them into sight once they are there and unfolded.
+  const bringLyrics = useRef(false);
+  const lyricsReady = !!lyricsState;
+  useEffect(() => {
+    if (!lyricsOpen || !lyricsReady || !bringLyrics.current) return;
+    const timer = setTimeout(() => {
+      bringLyrics.current = false;
+      document.querySelector(".lyrics-anchor")?.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "start" });
+    }, 420);
+    return () => clearTimeout(timer);
+  }, [lyricsOpen, lyricsReady, reduced]);
 
   const [status, setStatus] = useState<ConnectionStatus>({
     spotify: false,
@@ -453,10 +490,10 @@ export default function App() {
   // The queue follows cover and name changes; every album's songs carry its cover.
   useEffect(() => {
     const off = onSongsChanged((changed) => {
-      const live = player.getSnapshot();
+      const live = ownPlayer.getSnapshot();
       const next = new Map(changed.map((t) => [t.id, t]));
       if (!live.queue.some((t) => next.has(t.id))) return;
-      player.update({
+      ownPlayer.update({
         queue: live.queue.map((t) => {
           const c = next.get(t.id);
           return c ? { ...t, title: c.title, artist: c.artist, album: c.album, artworkUrl: c.artworkUrl, customArtwork: c.customArtwork, artworkFrame: c.artworkFrame } : t;
@@ -641,7 +678,6 @@ export default function App() {
     });
     return () => { clearTimeout(start); off(); };
   }, []);
-  const reduced = useReducedMotion();
   const modalRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
   const priorView = useRef<string>();
@@ -706,6 +742,30 @@ export default function App() {
   useEffect(() => {
     if (state.error) notify(state.error, "error");
   }, [state.error]);
+  useEffect(() => onJamNotice(notify));
+  // Out of the JAM and with nothing of your own to show, the full player closes.
+  useEffect(() => { if (!jam && !current && nav.route.player) nav.close("player"); }, [!!jam]);
+  const wasDj = useRef(false);
+  useEffect(() => {
+    if (!jam?.state) { wasDj.current = false; return; }
+    if (wasDj.current === jamDj) return;
+    wasDj.current = jamDj;
+    if (jamDj) haptic("confirm");
+    notify(jamDj ? "Ya eres DJ: pausa, salta y pon canciones" : "Ya no eres DJ de la JAM", jamDj ? "success" : "info");
+  }, [jamDj, !!jam?.state]);
+  const sheetEntry = [sheetSong, shareTarget].find((t) => t && isJamEntry(t));
+  useEffect(() => {
+    if (sheetEntry && !(sheetEntry.id in jamSongs)) void findBehind(sheetEntry).catch(() => {});
+  }, [sheetEntry?.id]);
+  /** Until the song behind the JAM's entry is known, its sheet says so instead of offering what cannot work. */
+  const lookingForSong = sheetEntry && !jamSongs[sheetEntry.id] && (
+    jamSongs[sheetEntry.id] === null ? (
+      <div className="jam-error" role="alert">
+        <p>No encontré esta canción para guardarla o compartirla.</p>
+        <button className="button primary" onClick={() => { setJamSongs(({ [sheetEntry.id]: _, ...rest }) => rest); void findBehind(sheetEntry).catch(() => {}); }}>Intentar de nuevo</button>
+      </div>
+    ) : <p className="jam-finding" role="status"><RefreshCw className="spin" size={18} /> Buscando la canción…</p>
+  );
   useEffect(() => {
     if (nav.invalid) notify("Esa vista no existe. Te llevamos a Inicio.");
   }, [nav.invalid]);
@@ -755,13 +815,15 @@ export default function App() {
       setBusy("");
     }
   };
-  const unlike = async (track: QueueItem) => {
+  const liked = (track: QueueItem) => likedIds.has(behind(track)?.id ?? "");
+  const unlike = async (entry: QueueItem) => {
+    const track = await findBehind(entry);
     await unlikeSong(track.id);
     haptic("confirm");
     notify("Quitada de Guardadas", "info", { label: "Deshacer", run: () => void guard(async () => { await likeSong(track); void syncLike(track, true, status); }) });
     void syncLike(track, false, status);
   };
-  const toggleLike = (track: QueueItem) => (likedIds.has(track.id) ? unlike(track) : save(track));
+  const toggleLike = (track: QueueItem) => (liked(track) ? unlike(track) : save(track));
   const removeFromCollection = async (playlist: Playlist, track: QueueItem) => {
     const undo = await removeSongs(playlist.id, [track.id]);
     haptic("confirm");
@@ -770,7 +832,8 @@ export default function App() {
       run: () => void guard(undo),
     });
   };
-  const save = async (track: QueueItem) => {
+  const save = async (entry: QueueItem) => {
+    const track = await findBehind(entry);
     await likeSong(track);
     notify("Canción guardada en tu biblioteca local.", "success");
     const where = await syncLike(track, true, status);
@@ -780,7 +843,21 @@ export default function App() {
    * A queue row swiped away. Never the song playing (false: the row springs back); "Deshacer" puts it
    * back where it was, or right after the current song if its neighbour has played meanwhile.
    */
+  const exitJam = () => {
+    leaveJam();
+    notify(ownPlayer.current ? "Saliste de la JAM. Tu música sigue donde la dejaste." : "Saliste de la JAM");
+  };
+  const retryJam = () => { if (jam) joinJam(jam.link, jam.name); };
+  /** The whole queue in its new order (the arrows of each row). */
+  const setQueueOrder = (items: QueueItem[]) =>
+    jam ? player.reorderUpcoming(items.slice(state.index + 1).map((t) => t.queueId!)) : player.reorder(items);
   const removeFromQueue = (track: QueueItem) => {
+    if (isJamEntry(track)) {
+      if (!track.jamGuest) { notify("Solo se quitan las canciones que añadieron en la JAM"); return false; }
+      haptic("confirm");
+      void removeFromJam(track.queueId!);
+      return true;
+    }
     const live = player.getSnapshot();
     const removal = track.queueId ? withoutUpcoming(live.queue, live.index, track.queueId) : null;
     if (!removal) return false;
@@ -848,7 +925,8 @@ export default function App() {
   const openPlaylist = async (playlist: Playlist) => {
     nav.push({ view: "library", playlistId: playlist.id });
   };
-  const openTrackAlbum = async (track:QueueItem) => {
+  const openTrackAlbum = async (entry:QueueItem) => {
+    const track=await findBehind(entry);
     let p:Playlist|undefined=playlists.find(p=>p.kind==="album"&&p.trackIds.includes(track.id));
     if(!p&&track.source==="spotify"&&track.albumId)p=await importCollectionLink("https://open.spotify.com/album/"+track.albumId);
     if(!p&&track.album){const items=allTracks.filter(t=>t.album===track.album&&t.artist===track.artist);p={id:"local:album:"+encodeURIComponent(track.artist+"/"+track.album),title:track.album,kind:"album",source:track.source,trackIds:items.map(t=>t.id),artworkUrl:track.artworkUrl};await db.playlists.put(p)}
@@ -1076,8 +1154,16 @@ export default function App() {
           void guard(async () => {
             const jam = readJamLink(String(e.url));
             if (jam) {
-              setJamInvitation(jam);
-              latestNative.current.nav.sheet("jam");
+              const go = latestNative.current.nav;
+              // The first time it asks for a name; from then on, the link goes straight into the player.
+              if (guestName() && !jamSession()) {
+                joinJam(jam, guestName());
+                haptic("confirm");
+                go.enterPlayer();
+              } else {
+                setJamInvitation(jam);
+                go.sheet("jam");
+              }
               return;
             }
             const link = readSongLink(String(e.url));
@@ -1134,12 +1220,20 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [query, provider]);
   useEffect(() => {
-    if (!lyricsOpen || !current) return;
+    if (!lyricsOpen || !current || jamWait) return;
     const controller = new AbortController();
     let live = true;
     setLyricLookup(undefined);
     const timeout = setTimeout(() => controller.abort(), 8000);
-    void getLyrics(current, controller.signal).then(result => {
+    // In a JAM, the other phone already has them; if it does not answer, they are looked for here.
+    const found: Promise<LyricsResult> = !isJamEntry(current) ? getLyrics(current, controller.signal)
+      : jamAsk("lyrics", { params: { id: current.queueId! } })
+        .then((said: JamLyrics) => {
+          if (!said.timed?.length && !said.plain && !said.instrumental) throw new Error("none");
+          return { ...said, timed: said.timed ?? [] } as LyricsResult;
+        })
+        .catch(() => getLyrics(current, controller.signal));
+    void found.then(result => {
       if (live) setLyricLookup({ key: lyricKey, result });
     }).catch(() => {
       if (live) setLyricLookup({ key: lyricKey, failed: true });
@@ -1273,7 +1367,7 @@ export default function App() {
       onSwipe={() => {
         player.enqueue(track);
         haptic("confirm");
-        notify("Añadida a la cola");
+        if (!jam) notify("Añadida a la cola");
       }}
       onLongPress={() => setActionTrack(track)}
     >
@@ -1470,7 +1564,7 @@ export default function App() {
       [order[i], order[j]] = [order[j], order[i]];
     }
     await player.playList(order);
-    player.update({ shuffled: true });
+    if (!jam) player.update({ shuffled: true });
   };
   const searchMenu: MenuEntry[] = [
     { heading: "Ordenar" },
@@ -1507,7 +1601,7 @@ export default function App() {
           onSelect: () => {
             player.enqueue(displayedPlaylistItems);
             haptic("confirm");
-            notify(`${displayedPlaylistItems.length} canciones añadidas a la cola`);
+            if (!jam) notify(`${displayedPlaylistItems.length} canciones añadidas a la cola`);
           } },
         ...(downloadedHere.length
           ? [{ label: "Quitar descargas", icon: <Trash2 size={18} />, hint: `${songsText(downloadedHere.length)} en el teléfono`, onSelect: removeCollectionDownloads }]
@@ -1602,7 +1696,7 @@ export default function App() {
             <MurmurMark size={20} />
             <b>MURMUR</b>
           </button>
-          <JamTopButton onOpen={() => nav.sheet("jam")} />
+          <JamTopButton onOpen={() => (jam ? setExpanded(true) : nav.sheet("jam"))} />
           <button
             className={"icon-button " + (voiceBusy ? "highlight" : "")}
             aria-label="Control por voz"
@@ -1613,7 +1707,6 @@ export default function App() {
             <Mic size={22} />
           </button>
         </header>
-        <JamStrip onOpen={() => nav.sheet("jam")} />
         {!online && (
           <div className="offline-note">
             <WifiOff size={16} />
@@ -1677,7 +1770,7 @@ export default function App() {
                 >
                   <Cover track={welcomeTrack} />
                   <span className="welcome-now-copy">
-                    <small>{current ? (state.playing ? "Sonando ahora" : "En pausa") : "Continúa donde lo dejaste"}</small>
+                    <small>{jam ? (state.playing ? "Sonando en la JAM" : "JAM") : current ? (state.playing ? "Sonando ahora" : "En pausa") : "Continúa donde lo dejaste"}</small>
                     <strong><MarqueeTitle text={welcomeTrack.title} /></strong>
                     <span>{welcomeTrack.artist}</span>
                   </span>
@@ -1882,7 +1975,7 @@ export default function App() {
         {tab === "search" && (
           <div
             className={
-              "page search-page " + (searchFocused ? "search-focused" : "")
+              "page search-page " + (searchFocused || query.trim() ? "search-focused" : "")
             }
           >
             <div className="page-title">
@@ -1896,6 +1989,7 @@ export default function App() {
                 placeholder="Canciones, artistas, conciertos…"
                 enterKeyHint="search"
                 onFocus={() => {
+                  clearTimeout(searchLeaving.current);
                   setSearchFocused(true);
                   requestAnimationFrame(() =>
                     document
@@ -1903,7 +1997,8 @@ export default function App() {
                       ?.scrollIntoView({ block: "start", behavior: "instant" }),
                   );
                 }}
-                onBlur={() => setSearchFocused(false)}
+                // Later: the heading coming back would move the song away from under the finger that is tapping it.
+                onBlur={() => { searchLeaving.current = window.setTimeout(() => setSearchFocused(false), 300); }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
                     rememberSearch(query);
@@ -2707,6 +2802,11 @@ export default function App() {
             fling=".mini-track:not([data-leaving])"
             onSwipe={(direction) => {
               haptic();
+              // Only a DJ skips songs in a JAM: the cover springs back and the player says why.
+              if (jam && !jamDj) {
+                if (!jamWait) void player.next();
+                return false;
+              }
               // A swipe never restarts the song: with none before it, the cover springs back.
               if (direction > 0) {
                 miniFlungAt.current = performance.now();
@@ -2731,29 +2831,34 @@ export default function App() {
                 <span className="mini-copy">
                   <strong><MarqueeTitle text={current.title} /></strong>
                   <small>
-                    {current.artist}{" "}
+                    {jam && <b className="mini-jam">JAM</b>}{current.artist}{" "}
                     <span className="mini-source">
-                      {current.source === "spotify" ? "SPOTIFY" : "YOUTUBE"}
+                      {jam ? "" : current.source === "spotify" ? "SPOTIFY" : "YOUTUBE"}
                     </span>
                   </small>
                 </span>
               </MiniTrackSwap>
             </button>
-            <button
+            {!jamWait && <button
               className="icon-button"
-              aria-label={likedIds.has(current.id) ? "Quitar de Guardadas" : "Guardar canción"}
-              aria-pressed={likedIds.has(current.id)}
+              aria-label={liked(current) ? "Quitar de Guardadas" : "Guardar canción"}
+              aria-pressed={liked(current)}
               onClick={() => {
                 haptic("confirm");
                 void guard(() => toggleLike(current));
               }}
             >
-              <MotionGlyph state={likedIds.has(current.id) ? "saved" : "save"}>
-                <Heart size={22} className={likedIds.has(current.id) ? "highlight" : ""} fill={likedIds.has(current.id) ? "currentColor" : "none"} />
+              <MotionGlyph state={liked(current) ? "saved" : "save"}>
+                <Heart size={22} className={liked(current) ? "highlight" : ""} fill={liked(current) ? "currentColor" : "none"} />
               </MotionGlyph>
-            </button>
-            <button
+            </button>}
+            {jam && !state.loading && (!jamDj || jamWait) ? (
+              <button className="icon-button" aria-label={jamMissing ? "Volver a buscar la JAM" : "Añadir canciones a la JAM"} onClick={() => { haptic(); if (jamMissing) retryJam(); else setTab("search"); }}>
+                {jamMissing ? <RefreshCw size={24} /> : <Plus size={26} />}
+              </button>
+            ) : <button
               className="icon-button"
+              disabled={!!jam && state.loading}
               aria-label={
                 state.playing || state.loading ? "Pausar" : "Reproducir"
               }
@@ -2771,7 +2876,7 @@ export default function App() {
                 <Play size={25} fill="currentColor" />
               )}
               </MotionGlyph>
-            </button>
+            </button>}
             <MiniProgress key={current.queueId || current.id} position={state.position} duration={length}
               playing={state.playing && !state.loading} />
           </SwipeSurface>
@@ -2816,9 +2921,9 @@ export default function App() {
                 <ChevronDown />
               </button>
               {/* Pull handle: the whole panel follows a downward drag from here (PlayerLayer). */}
-              <div className="player-dismiss-grip compact" aria-label={"Reproduciendo desde " + (current.source === "youtube" ? "YouTube" : "Spotify")}>
-                <b>
-                  {current.source === "youtube"
+              <div className="player-dismiss-grip compact" aria-label={jam ? "JAM, " + JAM_STATUS[jam.status] : "Reproduciendo desde " + (current.source === "youtube" ? "YouTube" : "Spotify")}>
+                <b className={jam ? "jam-top-label" : undefined}>
+                  {jam ? <span className={"jam-live" + (jam.status === "live" ? "" : " waiting")} role="status"><i /> JAM · {JAM_STATUS[jam.status]}</span> : current.source === "youtube"
                     ? "YouTube"
                     : state.deviceName.includes("MURMUR")
                       ? "Spotify"
@@ -2826,15 +2931,15 @@ export default function App() {
                 </b>
               </div>
               <div className="player-top-actions">
-                <motion.button
+                {!jamWait && <motion.button
                   whileTap={{ scale: 0.88 }}
                   className="icon-button"
                   aria-label="Compartir canción"
                   onClick={() => { haptic(); nav.sheet("share", current); }}
                 >
                   <Share2 size={20} />
-                </motion.button>
-                {isNative && (
+                </motion.button>}
+                {isNative && !jam && (
                   <motion.button
                     whileTap={{ scale: 0.88 }}
                     className="icon-button"
@@ -2844,13 +2949,13 @@ export default function App() {
                     <AudioWaveform size={21} />
                   </motion.button>
                 )}
-                <button
+                {!jamWait && <button
                   className="icon-button"
                   aria-label="Opciones de canción"
                   onClick={() => setActionTrack(current)}
                 >
                   <MoreVertical />
-                </button>
+                </button>}
               </div>
             </div>
             <div className="player-body">
@@ -2864,7 +2969,7 @@ export default function App() {
                 whileDrag={{ scale: 0.97 }}
                 onDragEnd={(_, info) => {
                   const direction = expandedNow.current ? coverSwipe(info.offset.x, info.offset.y, info.velocity.x) : 0;
-                  if (!direction) return;
+                  if (!direction || jamWait) return;
                   haptic();
                   if (direction < 0) void guard(() => player.next());
                   else player.previousSong();
@@ -2873,7 +2978,7 @@ export default function App() {
                 {/* Double-tap saves (the same save as "Guardar canción actual"); saved already: only the heart. */}
                 <CoverDoubleTap
                   onDoubleTap={() => {
-                    if (!likedIds.has(current.id))
+                    if (!jamWait && !liked(current))
                       void guard(() => save(current));
                   }}
                 >
@@ -2890,11 +2995,11 @@ export default function App() {
                   <h1><MarqueeTitle text={current.title} /></h1>
                   {/* Artist and album share one truncated line so long names never push the controls off screen. */}
                   <div className="now-sub">
-                    <button className="text-button artist-link" onClick={()=>nav.push({view:"library",artist:current.artist.split(", ")[0]})}>{current.artist}</button>
+                    {jamWait ? <span>{current.artist}</span> : <button className="text-button artist-link" onClick={()=>nav.push({view:"library",artist:current.artist.split(", ")[0]})}>{current.artist}</button>}
                     {current.album&&<><span aria-hidden="true">·</span><button className="text-button artist-link album-link" aria-label={"Ver álbum " + current.album} onClick={()=>void guard(()=>openTrackAlbum(current))}>{current.album}</button></>}
                   </div>
                 </motion.div>
-                <button
+                {!jamWait && <button
                   className="icon-button"
                   aria-label="Guardar canción actual"
                   onClick={() => {
@@ -2902,17 +3007,17 @@ export default function App() {
                     void guard(() => save(current));
                   }}
                 >
-                  {tracks.some((t) => t.id === current.id) ? (
+                  {tracks.some((t) => t.id === behind(current)?.id) ? (
                     <Check className="highlight" />
                   ) : (
                     <Plus />
                   )}
-                </button>
+                </button>}
               </div>
               <div className="quality-line">
-                <Badge source={current.source} />
-                <span>
-                  {current.source === "spotify"
+                {!jamWait && <Badge source={current.source} />}
+                <span className={jam ? "jam-where" : undefined}>
+                  {jam ? (jamWait ? "" : !current.jamGuest ? "Suena en el teléfono del anfitrión" : current.jamGuest.id === jam.me ? "La pusiste tú" : "La puso " + current.jamGuest.name) : current.source === "spotify"
                     ? (state.deviceName.includes("MURMUR")
                         ? "SPOTIFY INTEGRADO"
                         : "SPOTIFY CONNECT") +
@@ -2929,9 +3034,10 @@ export default function App() {
                 duration={length}
                 playing={state.playing && !state.loading}
                 onError={(message) => notify(message, "error")}
+                locked={!!jam && !canSeek()}
               />
-              <div className="transport">
-                <button
+              <div className={"transport" + (jam && !jamDj && !jamMissing ? " jam-listen" : "")}>
+                {jam ? <button className="icon-button" aria-label="Personas y opciones de la JAM" onClick={() => { haptic(); nav.sheet("jam"); }}><Users size={23} /></button> : <button
                   className={"icon-button shuffle-button mode-" + state.shuffleMode}
                   aria-label={
                     player.autoUpcoming() && state.shuffleMode !== "magic" ? "Otra selección de canciones"
@@ -2948,7 +3054,7 @@ export default function App() {
                 >
                   <Shuffle className={state.shuffleMode !== "off" ? "highlight" : ""} size={23} />
                   {state.shuffleMode === "magic" && <Sparkles className="shuffle-magic" size={12} aria-hidden="true" />}
-                </button>
+                </button>}
                 <button
                   className="icon-button"
                   aria-label="Anterior"
@@ -2963,15 +3069,17 @@ export default function App() {
                   whileTap={{ scale: 0.94 }}
                   className="play-main"
                   aria-label={
-                    state.playing || state.loading ? "Pausar" : "Reproducir"
+                    jamMissing ? "Volver a buscar la JAM" : state.playing || state.loading ? "Pausar" : "Reproducir"
                   }
+                  disabled={!!jam && state.loading}
                   onClick={() => {
                     haptic();
-                    void player.toggle();
+                    if (jamMissing) retryJam();
+                    else void player.toggle();
                   }}
                 >
-                  <MotionGlyph state={state.loading ? "loading" : state.playing ? "pause" : "play"}>
-                  {state.loading ? (
+                  <MotionGlyph state={jamMissing ? "retry" : state.loading ? "loading" : state.playing ? "pause" : "play"}>
+                  {jamMissing ? <RefreshCw size={30} /> : state.loading ? (
                     <span className="buffering-control">
                       <RefreshCw className="spin" size={44} />
                       <Pause size={23} fill="currentColor" />
@@ -3014,6 +3122,10 @@ export default function App() {
                 </button>
               </div>
               <div className="mix-controls">
+                {jam ? <>
+                  <button className="mix-now jam-add-songs" onClick={() => { haptic(); setTab("search"); }}><Plus size={18} /> Añadir canciones</button>
+                  <button className="mix-now jam-leave" onClick={() => { haptic("confirm"); exitJam(); }}><LogOut size={18} /> Salir de la JAM</button>
+                </> : <>
                 <button
                   className="mix-now"
                   disabled={!player.nextTrack}
@@ -3023,9 +3135,11 @@ export default function App() {
                   Mezclar ahora
                 </button>
                 {isNative && <JamButton onOpen={() => nav.sheet("jam-start")} />}
+                </>}
               </div>
               <p className="mix-mode-note">
-                Mezcla automática · {modes.find((m) => m.value === state.mode)?.label}
+                {jam ? (jamMissing ? "Pide el enlace de nuevo o vuelve a intentar" : jam.status === "lost" ? "Se perdió la conexión: volviendo a entrar…"
+                  : jamDj ? "Eres DJ: toca una canción y suena en la JAM" : "Toca una canción y se añade a la JAM") : <>Mezcla automática · {modes.find((m) => m.value === state.mode)?.label}</>}
               </p>
               {state.error && (
                 <div className="error-box" role="alert">
@@ -3069,16 +3183,16 @@ export default function App() {
                   ))}
                 </section>
               )}
-              <button
-                className="expand-section"
+              {!jamWait && <button
+                className="expand-section lyrics-anchor"
                 aria-expanded={lyricsOpen}
-                onClick={() => setLyricsOpen(!lyricsOpen)}
+                onClick={() => { bringLyrics.current = !lyricsOpen; setLyricsOpen(!lyricsOpen); }}
               >
                 <span>Letras</span>
                 <ChevronDown className={lyricsOpen ? "rotate" : ""} />
-              </button>
+              </button>}
               <AnimatePresence initial={false}>
-              {lyricsOpen && (
+              {lyricsOpen && !jamWait && (
                 <Unfold key="lyrics">
                 <div className="lyrics">
                   {lyrics.length ? (
@@ -3135,6 +3249,7 @@ export default function App() {
               <AnimatePresence initial={false}>
               {queueVisible && (
                 <Unfold key="queue">
+                {jam && state.queue.length < 2 && <p className="jam-empty">La cola está vacía. Añade la siguiente canción.</p>}
                 <PlaybackQueue tracks={state.queue.slice(state.index + 1)}>
                   {(t, queueIndex, handlers) => (
                     <QueueRow
@@ -3156,7 +3271,7 @@ export default function App() {
                               items[at],
                               items[at - 1],
                             ];
-                            player.reorder(items);
+                            setQueueOrder(items);
                           }}
                         >
                           <ArrowUp size={16} />
@@ -3174,7 +3289,7 @@ export default function App() {
                               items[at],
                               items[at + 1],
                             ];
-                            player.reorder(items);
+                            setQueueOrder(items);
                           }}
                         >
                           <ArrowDown size={16} />
@@ -3187,7 +3302,7 @@ export default function App() {
                         onClick={() => void player.playQueueEntry(t.queueId!)}
                       >
                         <strong><MarqueeTitle text={t.title} /></strong>
-                        <small>{t.smart && <span className="smart-mark">✦ Sugerida · </span>}{t.artist}{t.jamGuest && <span className="queue-guest">JAM · {t.jamGuest.name}</span>}</small>
+                        <small>{t.smart && <span className="smart-mark">✦ Sugerida · </span>}{t.artist}{t.jamGuest && <span className="queue-guest">JAM · {jam && t.jamGuest.id === jam.me ? "Tú" : t.jamGuest.name}</span>}</small>
                       </button>
                       <Badge source={t.source} />
                     </QueueRow>
@@ -3313,9 +3428,10 @@ export default function App() {
                 <X size={20} />
               </button>
               {shareTarget ? (
-                <ShareOptions track={shareTarget} notify={notify} onDone={() => nav.close("sheet", "share")} />
+                lookingForSong || <ShareOptions track={behind(shareTarget) ?? shareTarget} notify={notify} onDone={() => nav.close("sheet", "share")} />
               ) : jamSheet ? (
-                <JamPanel key={jamInvitation ? "invite" : "own"} notify={notify} start={jamStart} invite={jamInvitation} onClose={() => nav.close("sheet")} />
+                <JamPanel key={jamInvitation ? "invite" : "own"} notify={notify} start={jamStart} invite={jamInvitation} onClose={() => nav.close("sheet")}
+                  onEntered={nav.enterPlayer} onAdd={() => setTab("search")} onLeave={() => { nav.close("sheet"); exitJam(); }} />
               ) : sleepSheet ? (
                 <>
                   <h2>Temporizador de sueño</h2>
@@ -3445,6 +3561,13 @@ export default function App() {
                       <p>{(actionTrack || shared)?.artist}</p>
                     </div>
                   </div>
+                  {sheetSong?.jamGuest && isJamEntry(sheetSong) && sheetSong.queueId !== current?.queueId && (
+                    <button className="sheet-action" onClick={() => { setActionTrack(undefined); haptic("confirm"); void removeFromJam(sheetSong.queueId!); }}>
+                      <ListX size={20} />
+                      Quitar de la cola de la JAM
+                    </button>
+                  )}
+                  {lookingForSong || <>
                   {shared && (
                     <button
                       className="sheet-action"
@@ -3488,18 +3611,18 @@ export default function App() {
                       Cambiar portada
                     </button>
                   )}
-                  <button
+                  {!sheetEntry && <button
                     className="sheet-action"
                     onClick={() => {
                       player.enqueue((actionTrack || shared)!);
                       setActionTrack(undefined);
                       setShared(undefined);
-                      notify("Añadida a la cola");
+                      if (!jam) notify("Añadida a la cola");
                     }}
                   >
                     <ListMusic size={20} />
-                    Añadir a la cola
-                  </button>
+                    {jam ? "Añadir a la cola de la JAM" : "Añadir a la cola"}
+                  </button>}
                   <button
                     className="sheet-action"
                     onClick={() => nav.sheet("share", (actionTrack || shared)!)}
@@ -3608,6 +3731,7 @@ export default function App() {
                       </button>
                     </>
                   )}
+                  </>}
                 </>
               )}
             </motion.div>
@@ -3617,7 +3741,11 @@ export default function App() {
       <AnimatePresence>
         {welcome && (
           <Welcome notify={notify} status={status}
-            onDone={() => { setWelcome(false); setTab("home"); }} />
+            onDone={() => {
+              setWelcome(false);
+              // Came with a JAM link: its invitation is waiting behind the welcome.
+              if (nav.route.sheet?.kind !== "jam" && !jam) setTab("home");
+            }} />
         )}
       </AnimatePresence>
       {/* «¿No era esta?»: the closest options when a voice request was not clear enough. */}
