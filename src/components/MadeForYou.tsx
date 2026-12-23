@@ -81,7 +81,6 @@ export function MadeForYou({
           <RefreshCw size={18} className={busy ? "spin" : undefined} />
         </button>
       </div>
-      <p className="feed-note">Aprende de lo que escuchas, guardas y saltas. Se renueva solo.</p>
       <div className="blend-row">
         {!ordered.length
           ? [0, 1, 2].map((i) => <div className="blend-card is-skeleton" key={i}><span className="blend-art skeleton" /><span className="skeleton album-line" /></div>)

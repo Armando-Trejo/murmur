@@ -27,7 +27,7 @@
 
 /* Switches instead of the system's square checkboxes. */
 .page.options input[type="checkbox"],
-.welcome-step input[type="checkbox"] {
+:is(.welcome-step, .home-editor) input[type="checkbox"] {
   appearance: none; -webkit-appearance: none;
   position: relative; flex-shrink: 0;
   width: 46px; height: 28px; margin: 0 2px;
@@ -37,18 +37,18 @@
   cursor: pointer;
 }
 .page.options input[type="checkbox"]::before,
-.welcome-step input[type="checkbox"]::before {
+:is(.welcome-step, .home-editor) input[type="checkbox"]::before {
   content: ""; position: absolute; top: 3px; left: 3px;
   width: 22px; height: 22px; border-radius: 50%;
   background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
   transition: transform 200ms cubic-bezier(.16, 1, .3, 1);
 }
 .page.options input[type="checkbox"]:checked,
-.welcome-step input[type="checkbox"]:checked { background: var(--brand-readable); }
+:is(.welcome-step, .home-editor) input[type="checkbox"]:checked { background: var(--brand-readable); }
 .page.options input[type="checkbox"]:checked::before,
-.welcome-step input[type="checkbox"]:checked::before { transform: translateX(18px); }
+:is(.welcome-step, .home-editor) input[type="checkbox"]:checked::before { transform: translateX(18px); }
 .page.options input[type="checkbox"]:focus-visible,
-.welcome-step input[type="checkbox"]:focus-visible { outline: 2px solid var(--brand-readable); outline-offset: 3px; }
+:is(.welcome-step, .home-editor) input[type="checkbox"]:focus-visible { outline: 2px solid var(--brand-readable); outline-offset: 3px; }
 .page.options input[type="checkbox"]:disabled { opacity: 0.4; }
 @media (prefers-reduced-motion: reduce) {
   .page.options input[type="checkbox"], .page.options input[type="checkbox"]::before { transition: none; }

@@ -5,14 +5,18 @@ import { JAM_STATUS, useJamGuest } from "./components/JamGuest";
 import { jamSession } from "./core/jam";
 import { MotionGlyph } from "./components/MotionGlyph";
 import { motionMs, release, settle, settleCss, songStep } from "./core/motion";
-import { HomeFeed } from "./components/HomeFeed";
+import { ProviderFeed, type Provider } from "./components/HomeFeed";
+import { HomeDial, HomeQuick, HomeTiles } from "./components/HomeSections";
+import { HomeEditor } from "./components/HomeEditor";
+import { useHomeLayout, visibleSections, type HomeSection } from "./core/homeLayout";
 import { importCollectionLink, readCollectionLink, saveCollection } from "./core/CollectionImport";
 import { MusicDirectory } from "./components/MusicDirectory";
 import { CollectionLinkImport } from "./components/CollectionLinkImport";
 import { MarqueeTitle } from "./components/MarqueeTitle";
 import { PlayerLayer, type PlayerRiseHandle } from "./components/PlayerLayer";
 import { MiniTrackSwap } from "./components/MiniTrackSwap";
-import { Unfold } from "./components/Unfold";
+import { LyricsCard, LyricsScreen } from "./components/PlayerLyrics";
+import { PlayerTop } from "./components/PlayerTop";
 import { navTransitionRunning } from "./core/viewTransition";
 import { coverSwipe, restoreUpcoming, settleReorder, withoutUpcoming } from "./core/gestures";
 import { useMiniRise } from "./components/useMiniRise";
@@ -25,6 +29,7 @@ import {
   useState,
   useSyncExternalStore,
   useMemo,
+  Fragment,
   useCallback,
 } from "react";
 import {
@@ -123,7 +128,6 @@ import { ListPlus, Sparkles, Link as LinkIcon, ArrowDownUp, Share2, AudioWavefor
 import { JamButton, JamPanel, JamTopButton, ShareOptions } from "./components/ShareAndJam";
 import { orderMusic, listeningStats, type MusicOrder } from "./core/musicOrder";
 import { PlayerBackdrop, useArtworkTone } from "./components/PlayerBackdrop";
-import { SyncedLyrics } from "./components/SyncedLyrics";
 import { ListeningInsights } from "./components/ListeningInsights";
 import { PlaybackDiagnostics } from "./components/PlaybackDiagnostics";
 import { formatListening, greeting, listenedSeconds } from "./core/insights";
@@ -153,7 +157,7 @@ import { WakeWordSetting } from "./components/WakeWordSetting";
 import { VoiceExtrasSetting } from "./components/VoiceExtrasSetting";
 import { MomentMix } from "./components/MomentMix";
 import { VoiceChoices } from "./components/VoiceChoices";
-import type { MomentMixResult } from "./core/momentMix";
+import { clearMomentMixCache, type MomentMixResult } from "./core/momentMix";
 import { heardLabel, spokenReply } from "./core/voiceReplies";
 import { checkForUpdate, dismissUpdate } from "./core/updates";
 import { chooseSpotifyRoute } from "./core/spotifyBridge";
@@ -176,7 +180,7 @@ import {
   saveRecentSearches,
 } from "./core/recentSearches";
 import { APP_VERSION } from "./config";
-import { BarChart3, Clock3, History, MoreHorizontal, Vibrate } from "lucide-react";
+import { BarChart3, LayoutGrid, Clock3, History, MoreHorizontal, Vibrate } from "lucide-react";
 import {
   LibraryResults,
   LibrarySearchBox,
@@ -269,13 +273,6 @@ function totalLength(items: QueueItem[]) {
 function Badge({ source }: { source: string }) {
   return (
     <span
-      title={
-        source === "spotify"
-          ? "La calidad depende del motor seleccionado y del proveedor"
-          : source === "youtube"
-            ? "El códec real depende del stream disponible"
-            : "Playlist local híbrida"
-      }
       className={`badge ${source}`}
     >
       {source === "spotify"
@@ -306,6 +303,13 @@ export default function App() {
   const jamMissing = jamWait && jam?.status === "missing";
   // The engine's real length wins over the catalogue's (a YouTube twin of a Spotify song differs).
   const length = state.duration > 0 ? state.duration : current?.duration > 0 ? current.duration : 0;
+  const upcoming = state.queue.slice(state.index + 1);
+  const upcomingLength = totalLength(upcoming);
+  /** What the player's header does not already say: who put it in the JAM, where it sounds, that it is on the phone. */
+  const playerNote = !current || jamWait ? ""
+    : jam ? (!current.jamGuest ? "Suena en el teléfono del anfitrión" : current.jamGuest.id === jam.me ? "La pusiste tú" : "La puso " + current.jamGuest.name)
+      : current.source === "spotify" ? (state.deviceName && !state.deviceName.includes("MURMUR") ? "Suena en " + state.deviceName : "")
+        : current.offlinePath ? "Descargada en el teléfono" : "";
   const currentArtwork = artworkFor(current);
   const tone = useArtworkTone(currentArtwork);
   const nav = useInterfaceNavigation();
@@ -325,7 +329,9 @@ export default function App() {
   expandedNow.current = expanded;
   // «Deslizar hacia abajo» on Inicio: your providers' feeds and the moment mix are asked again.
   const [homeRefresh, setHomeRefresh] = useState(0);
-  const [homeLoading, setHomeLoading] = useState(false);
+  const [homeLoading, setHomeLoading] = useState<Partial<Record<Provider, boolean>>>({});
+  const [momentRefresh, setMomentRefresh] = useState(0);
+  const refreshMoment = () => setMomentRefresh((n) => n + 1);
   const refreshHome = useCallback(() => setHomeRefresh((n) => n + 1), []);
   const setExpanded = (value: boolean) =>
     value ? nav.patch({ player: true }) : nav.close("player");
@@ -373,6 +379,7 @@ export default function App() {
   const shareTarget = nav.route.sheet?.kind === "share" ? nav.route.sheet.track : undefined;
   const jamStart = nav.route.sheet?.kind === "jam-start";
   const jamSheet = nav.route.sheet?.kind === "jam" || jamStart;
+  const homeSheet = nav.route.sheet?.kind === "home";
   /** A JAM's link opened from outside: it is used once, while its sheet is open. */
   const [jamInvitation, setJamInvitation] = useState<JamLink>();
   useEffect(() => { if (!jamSheet) setJamInvitation(undefined); }, [jamSheet]);
@@ -384,10 +391,8 @@ export default function App() {
     track ? nav.sheet("shared", track) : nav.close("sheet", "shared");
   const setNewPlaylist = (value: boolean) =>
     value ? nav.sheet("create") : nav.close("sheet", "create");
-  const queueVisible = nav.route.panel === "queue";
+  /** The lyrics on the whole screen; inside the player they are always there, under the controls. */
   const lyricsOpen = nav.route.panel === "lyrics";
-  const setQueueVisible = (value: boolean) =>
-    value ? nav.patch({ player: true, panel: "queue" }) : nav.close("panel");
   const setLyricsOpen = (value: boolean) =>
     value ? nav.patch({ player: true, panel: "lyrics" }) : nav.close("panel");
   const [searchOrder, setSearchOrder] = useState<MusicOrder>("relevance");
@@ -402,20 +407,7 @@ export default function App() {
   const lyricKey = current ? JSON.stringify([current.queueId || current.id, current.title,
     current.artist, current.duration]) : "";
   const lyricsState = lyricLookup?.key === lyricKey ? lyricLookup : undefined;
-  const lyrics = lyricsState?.result?.timed ?? [];
   const reduced = useReducedMotion();
-  // On a phone the lyrics open below the edge: bring them into sight once they are there and unfolded.
-  const bringLyrics = useRef(false);
-  const lyricsReady = !!lyricsState;
-  useEffect(() => {
-    if (!lyricsOpen || !lyricsReady || !bringLyrics.current) return;
-    const timer = setTimeout(() => {
-      bringLyrics.current = false;
-      document.querySelector(".lyrics-anchor")?.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "start" });
-    }, 420);
-    return () => clearTimeout(timer);
-  }, [lyricsOpen, lyricsReady, reduced]);
-
   const [status, setStatus] = useState<ConnectionStatus>({
     spotify: false,
     youtube: false,
@@ -473,7 +465,7 @@ export default function App() {
   const sheetDrag = useDragControls();
   /** The open sheet was thrown down by the finger (its exit keeps going down instead of a short drop). */
   const sheetThrown = useRef(false);
-  const sheetOpen = !!(actionTrack || playlistPicker || newPlaylist || shared || sleepSheet || shareTarget || jamSheet);
+  const sheetOpen = !!(actionTrack || playlistPicker || newPlaylist || shared || sleepSheet || shareTarget || jamSheet || homeSheet);
   useEffect(() => {
     if (sheetOpen) sheetThrown.current = false;
   }, [sheetOpen]);
@@ -1220,7 +1212,8 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [query, provider]);
   useEffect(() => {
-    if (!lyricsOpen || !current || jamWait) return;
+    // Looked for as soon as the player opens (its lyrics are part of it), once per song.
+    if (!expanded || !current || jamWait || (lyricLookup?.key === lyricKey && lyricLookup.result)) return;
     const controller = new AbortController();
     let live = true;
     setLyricLookup(undefined);
@@ -1243,7 +1236,7 @@ export default function App() {
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [lyricsOpen, lyricKey, lyricsRetry]);
+  }, [expanded, lyricKey, lyricsRetry]);
   const modalOpen = !!(
     actionTrack ||
     playlistPicker ||
@@ -1304,7 +1297,7 @@ export default function App() {
       document.removeEventListener("keydown", handler);
       before?.focus();
     };
-  }, [modalOpen, expanded, actionTrack, playlistPicker, newPlaylist, shared, sleepSheet, shareTarget, jamSheet]);
+  }, [modalOpen, expanded, actionTrack, playlistPicker, newPlaylist, shared, sleepSheet, shareTarget, jamSheet, lyricsOpen]);
 
   async function exportData() {
     const content = await exportBackup();
@@ -1389,7 +1382,8 @@ export default function App() {
             <MarqueeTitle text={track.title} />
           </strong>
           <span>
-            <Badge source={track.source} />
+            {/* The source only where it tells results apart: a search in every provider at once. */}
+            {solo && provider === "all" && <Badge source={track.source} />}
             {track.artist}
             <DownloadMark id={track.id} ready={offlineFiles.has(track.id)} />
           </span>
@@ -1528,12 +1522,7 @@ export default function App() {
     })
     .filter(
       (t, i, a) =>
-        a.findIndex((x) => x.id === t.id) === i &&
-        (filter === "Solo YouTube"
-          ? t.source === "youtube"
-          : filter === "Música"
-            ? t.source === "spotify"
-            : true),
+        a.findIndex((x) => x.id === t.id) === i,
     );
   const filtered = tracks.filter((t) =>
     filter === "Solo YouTube"
@@ -1630,100 +1619,45 @@ export default function App() {
       : filter === "Música"
         ? []
         : ["daily", "bridge", "radar"];
-  return (
-    <div
-      className={`app ${current ? "has-track" : ""} ${expanded ? "player-open" : ""} ${state.carMode ? "car-mode" : ""}`}
-    >
-      <aside className="desktop-rail">
-        <button
-          className="brand"
-          aria-label="MURMUR · Ir a Inicio"
-          onClick={() => setTab("home")}
-        >
-          <MurmurMark size={32} />
-          <span>MURMUR</span>
-        </button>
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            className={tab === t.id ? "selected" : ""}
-            onClick={() => {
-              setTab(t.id);
-              setActivePlaylist(undefined);
-            }}
-          >
-            <t.icon size={22} />
-            {t.label}
-          </button>
-        ))}
-        <div className="rail-foot">
-          <ShieldCheck size={18} />
-          Tu música, en tu teléfono.
-        </div>
-      </aside>
-      <PullToRefresh
-        enabled={isNative && tab === "home" && !expanded && !status.preview}
-        busy={homeLoading}
-        onRefresh={refreshHome}
+  const layout = useHomeLayout();
+  const homeSections = visibleSections(layout);
+  const linkedAny = !!(status.spotify || status.oauth || status.youtubeSession || status.youtube);
+  const blocks = {
+    tracks: allTracks, history, currentId: current?.id,
+    onPlay: (items: QueueItem[], index: number) => void player.playList(items, index),
+    onOpen: (playlistId: string) => nav.push({ view: "library", playlistId }),
+  };
+  /** One block of Inicio. Providers stay mounted in other tabs (their recommendations are kept); the rest does not. */
+  const homeSection = (id: HomeSection) => {
+    if (id === "youtube" || id === "spotify") return (
+      <ProviderFeed
+        provider={id}
+        cards={layout.cards}
+        active={tab === "home"}
+        invite={!linkedAny && homeSections.find((other) => other === "youtube" || other === "spotify") === id}
+        refreshSignal={homeRefresh}
+        onLoading={(provider, loading) => setHomeLoading((now) => now[provider] === loading ? now : { ...now, [provider]: loading })}
+        status={status}
+        onPlay={blocks.onPlay}
+        onCollection={item => {
+          if (item.artistId) {
+            nav.push({ view: "library", artist: item.title, artistId: item.artistId });
+          } else if (item.link) {
+            nav.push({ view: "library", playlistId: "feed:" + item.id });
+          }
+        }}
+        onConnect={() => setTab("connections")}
+        renderArt={item => <Cover track={item.track ?? { artworkUrl: item.artworkUrl }} size="medium" />}
       />
-      <main className="main-content">
-        <header className="topbar">
-          <AnimatePresence initial={false}>
-            {detailView && (
-              <motion.button
-                key="back"
-                className="icon-button topbar-back"
-                aria-label="Volver"
-                initial={{ opacity: 0, x: reduced ? 0 : -10, scale: reduced ? 1 : 0.8 }}
-                animate={{ opacity: 1, x: 0, scale: 1 }}
-                exit={{ opacity: 0, x: reduced ? 0 : -8, transition: { duration: 0.12 } }}
-                transition={{ duration: reduced ? 0.1 : 0.24, ease: settle }}
-                whileTap={{ scale: 0.88 }}
-                onClick={() => {
-                  haptic();
-                  if (!nav.back()) nav.push({ view: tab });
-                }}
-              >
-                <ChevronLeft size={24} />
-              </motion.button>
-            )}
-          </AnimatePresence>
-          <button
-            className="wordmark"
-            aria-label="MURMUR · Ir a Inicio"
-            onClick={() => setTab("home")}
-          >
-            <MurmurMark size={20} />
-            <b>MURMUR</b>
-          </button>
-          <JamTopButton onOpen={() => (jam ? setExpanded(true) : nav.sheet("jam"))} />
-          <button
-            className={"icon-button " + (voiceBusy ? "highlight" : "")}
-            aria-label="Control por voz"
-            disabled={voiceBusy}
-            aria-busy={voiceBusy}
-            onClick={() => void listen()}
-          >
-            <Mic size={22} />
-          </button>
-        </header>
-        {!online && (
-          <div className="offline-note">
-            <WifiOff size={16} />
-            Sin conexión · Tu biblioteca descargada sigue aquí
-          </div>
-        )}
-        {state.carMode && (
-          <div className="offline-note">
-            <Car size={18} />
-            Modo coche
-            <button onClick={() => player.update({ carMode: false })}>
-              Salir
-            </button>
-          </div>
-        )}
-        <div className="view-content" ref={viewRef}>
-        {tab === "home" && (
+    );
+    if (id === "moment") return isNative && !status.preview &&
+      <MomentMix onPlayMix={playMomentMix} onPlay={playMoment} busy={momentBusy} refreshSignal={homeRefresh + momentRefresh} />;
+    if (tab !== "home") return null;
+    if (id === "dial") return <HomeDial {...blocks} />;
+    if (id === "tiles") return <HomeTiles {...blocks} />;
+    if (id === "quick") return <HomeQuick {...blocks} />;
+    if (id === "made") return <MadeForYou enabled={isNative && !status.preview} onOpen={blocks.onOpen} notify={notify} />;
+    if (id === "welcome") return (
           <div className="home-shortcuts">
             <motion.section
               className={"welcome-hero" + (welcomeTone ? " toned" : "")}
@@ -1770,7 +1704,7 @@ export default function App() {
                 >
                   <Cover track={welcomeTrack} />
                   <span className="welcome-now-copy">
-                    <small>{jam ? (state.playing ? "Sonando en la JAM" : "JAM") : current ? (state.playing ? "Sonando ahora" : "En pausa") : "Continúa donde lo dejaste"}</small>
+                    <small>{jam ? (state.playing ? "Sonando en la JAM" : "JAM") : current ? (state.playing ? "Sonando ahora" : "En pausa") : "Continúa"}</small>
                     <strong><MarqueeTitle text={welcomeTrack.title} /></strong>
                     <span>{welcomeTrack.artist}</span>
                   </span>
@@ -1781,33 +1715,12 @@ export default function App() {
               )}
             </motion.section>
           </div>
-        )}
-        <div hidden={tab !== "home"} className="home-provider-region">
-          {isNative && !status.preview && <MomentMix onPlayMix={playMomentMix} onPlay={playMoment} busy={momentBusy} refreshSignal={homeRefresh} />}
-          <MadeForYou
-            enabled={tab === "home" && isNative && !status.preview}
-            onOpen={(playlistId) => nav.push({ view: "library", playlistId })}
-            notify={notify}
-          />
-          <HomeFeed
-            active={tab === "home"}
-            refreshSignal={homeRefresh}
-            onLoading={setHomeLoading}
-            status={status}
-            onPlay={(items, index) => void player.playList(items, index)}
-            onCollection={item => {
-              if (item.artistId) {
-                nav.push({ view: "library", artist: item.title, artistId: item.artistId });
-              } else if (item.link) {
-                nav.push({ view: "library", playlistId: "feed:" + item.id });
-              }
-            }}
-            onConnect={() => setTab("connections")}
-            renderArt={item => <Cover track={item.track ?? { artworkUrl: item.artworkUrl }} />}
-          />
-        </div>
-        {tab === "home" && (
+    );
+    if (id === "library") return (
           <section className="home-library" aria-label="Música de tu biblioteca">
+            <div className="section-heading">
+              <h2>Tu biblioteca</h2>
+            </div>
             <div className="pills">
               {["Todo", "Música", "Solo YouTube", "Mix Híbrido"].map((f) => (
                 <motion.button
@@ -1823,9 +1736,6 @@ export default function App() {
                   <span>{f}</span>
                 </motion.button>
               ))}
-            </div>
-            <div className="section-heading">
-              <h2>{filter === "Música" ? "Guardadas de Spotify" : "Tu biblioteca"}</h2>
             </div>
             <>
               {filter === "Música" &&
@@ -1851,7 +1761,7 @@ export default function App() {
             {filter !== "Música" && filter !== "Mix Híbrido" && (
               <>
                 <div className="section-heading">
-                  <h2>Guardadas de YouTube</h2>
+                  <h3>Guardadas de YouTube</h3>
                   <button
                     aria-label="Buscar rarezas"
                     onClick={() =>
@@ -1880,7 +1790,7 @@ export default function App() {
                           </div>
                           <strong><MarqueeTitle text={t.title} /></strong>
                           <p>
-                            {t.artist} · <Badge source="youtube" />
+                            {t.artist}
                           </p>
                         </button>
                       ))}
@@ -1918,7 +1828,7 @@ export default function App() {
             {filter === "Mix Híbrido" && (
               <>
                 <div className="section-heading">
-                  <h2>Tus playlists híbridas</h2>
+                  <h3>Tus playlists híbridas</h3>
                 </div>
                 {playlists.filter((p) => p.source === "hybrid").length ? (
                   playlists
@@ -1934,7 +1844,6 @@ export default function App() {
                           <strong>{p.title}</strong>
                           <small>{p.trackIds.length} canciones</small>
                         </span>
-                        <Badge source="hybrid" />
                       </button>
                     ))
                 ) : (
@@ -1948,9 +1857,12 @@ export default function App() {
                 )}
               </>
             )}
+          </section>
+    );
+    return (
+          <section className="home-library" aria-label="Tu historial">
             <div className="section-heading">
-              <h2>Volver a escuchar</h2>
-              <span className="muted">Historial</span>
+              <h2>Tu historial</h2>
             </div>
             {recent.length ? (
               recent.map((t, i) => songRow(t, i, recent))
@@ -1971,7 +1883,118 @@ export default function App() {
               </div>
             )}
           </section>
+    );
+  };
+  return (
+    <div
+      className={`app ${current ? "has-track" : ""} ${expanded ? "player-open" : ""} ${state.carMode ? "car-mode" : ""}`}
+    >
+      <aside className="desktop-rail">
+        <button
+          className="brand"
+          aria-label="MURMUR · Ir a Inicio"
+          onClick={() => setTab("home")}
+        >
+          <MurmurMark size={32} />
+          <span>MURMUR</span>
+        </button>
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            className={tab === t.id ? "selected" : ""}
+            onClick={() => {
+              setTab(t.id);
+              setActivePlaylist(undefined);
+            }}
+          >
+            <t.icon size={22} />
+            {t.label}
+          </button>
+        ))}
+        <div className="rail-foot">
+          <ShieldCheck size={18} />
+          Tu música, en tu teléfono.
+        </div>
+      </aside>
+      <PullToRefresh
+        enabled={isNative && tab === "home" && !expanded && !status.preview}
+        busy={!!(homeLoading.youtube || homeLoading.spotify)}
+        onRefresh={refreshHome}
+      />
+      <main className="main-content">
+        <header className="topbar">
+          <AnimatePresence initial={false}>
+            {detailView && (
+              <motion.button
+                key="back"
+                className="icon-button topbar-back"
+                aria-label="Volver"
+                initial={{ opacity: 0, x: reduced ? 0 : -10, scale: reduced ? 1 : 0.8 }}
+                animate={{ opacity: 1, x: 0, scale: 1 }}
+                exit={{ opacity: 0, x: reduced ? 0 : -8, transition: { duration: 0.12 } }}
+                transition={{ duration: reduced ? 0.1 : 0.24, ease: settle }}
+                whileTap={{ scale: 0.88 }}
+                onClick={() => {
+                  haptic();
+                  if (!nav.back()) nav.push({ view: tab });
+                }}
+              >
+                <ChevronLeft size={24} />
+              </motion.button>
+            )}
+          </AnimatePresence>
+          <button
+            className="wordmark"
+            aria-label="MURMUR · Ir a Inicio"
+            onClick={() => setTab("home")}
+          >
+            <MurmurMark size={20} />
+            <b>MURMUR</b>
+          </button>
+          {tab === "home" && (
+            <button className="icon-button topbar-edit" aria-label="Editar inicio" onClick={() => { haptic(); nav.sheet("home"); }}>
+              <LayoutGrid size={21} />
+            </button>
+          )}
+          <JamTopButton onOpen={() => (jam ? setExpanded(true) : nav.sheet("jam"))} />
+          <button
+            className={"icon-button " + (voiceBusy ? "highlight" : "")}
+            aria-label="Control por voz"
+            disabled={voiceBusy}
+            aria-busy={voiceBusy}
+            onClick={() => void listen()}
+          >
+            <Mic size={22} />
+          </button>
+        </header>
+        {!online && (
+          <div className="offline-note">
+            <WifiOff size={16} />
+            Sin conexión · Tu biblioteca descargada sigue aquí
+          </div>
         )}
+        {state.carMode && (
+          <div className="offline-note">
+            <Car size={18} />
+            Modo coche
+            <button onClick={() => player.update({ carMode: false })}>
+              Salir
+            </button>
+          </div>
+        )}
+        <div className="view-content" ref={viewRef}>
+        <div hidden={tab !== "home"} className="home-provider-region">
+          {homeSections.map((id) => <Fragment key={id}>{homeSection(id)}</Fragment>)}
+          {tab === "home" && (homeSections.length ? (
+            <button className="home-edit" onClick={() => nav.sheet("home")}><LayoutGrid size={18} aria-hidden="true" />Editar inicio</button>
+          ) : (
+            <div className="empty-inline home-empty">
+              <LayoutGrid size={24} />
+              <p>Tu inicio está en blanco.<br /><span>Elige qué quieres ver al abrir MURMUR.</span></p>
+              <button className="text-button" onClick={() => nav.sheet("home")}>Editar inicio</button>
+            </div>
+          ))}
+        </div>
         {tab === "search" && (
           <div
             className={
@@ -2260,7 +2283,7 @@ export default function App() {
                       </button>
                     )}
                     <p className="collection-meta">
-                      <Badge source={activePlaylist.source} />
+                      {activePlaylist.source !== "hybrid" && <Badge source={activePlaylist.source} />}
                       {[activePlaylist.year, displayedPlaylistItems.length + " canciones", collectionLength]
                         .filter(Boolean).join(" · ")}
                     </p>
@@ -2457,12 +2480,9 @@ export default function App() {
                               <strong>{p.title}</strong>
                               <small>
                                 {p.trackIds.length} canciones ·{" "}
-                                {p.source === "hybrid"
-                                  ? "Playlist híbrida"
-                                  : p.source}
+                                {p.source === "hybrid" ? "Híbrida" : p.source === "spotify" ? "Spotify" : "YouTube"}
                               </small>
                             </span>
-                            <Badge source={p.source} />
                           </button>
                         ))}
                         {!categorySearchText && (
@@ -2696,6 +2716,16 @@ export default function App() {
             <div className="section-heading">
               <h2>Tu MURMUR</h2>
             </div>
+            <div className="settings-section">
+              <button className="setting-label setting-button" onClick={() => { setTab("home"); nav.sheet("home"); }}>
+                <LayoutGrid size={21} />
+                <div>
+                  <strong>Editar inicio</strong>
+                  <p>Qué se muestra, en qué orden y con qué estilo</p>
+                </div>
+                <ChevronRight size={18} />
+              </button>
+            </div>
             <UpdateCard notify={notify} />
             <Fold className="advanced-fold" icon={<ShieldCheck size={21} />} title="Avanzado" hint="Modelo sin conexión, diagnóstico y respaldo">
             <div className="settings-section model-section">
@@ -2831,10 +2861,7 @@ export default function App() {
                 <span className="mini-copy">
                   <strong><MarqueeTitle text={current.title} /></strong>
                   <small>
-                    {jam && <b className="mini-jam">JAM</b>}{current.artist}{" "}
-                    <span className="mini-source">
-                      {jam ? "" : current.source === "spotify" ? "SPOTIFY" : "YOUTUBE"}
-                    </span>
+                    {jam && <b className="mini-jam">JAM</b>}{current.artist}
                   </small>
                 </span>
               </MiniTrackSwap>
@@ -2912,7 +2939,13 @@ export default function App() {
         {current && (
           <>
             <PlayerBackdrop url={currentArtwork} />
-            <div className="player-top">
+            <PlayerTop
+              track={current}
+              playing={state.playing}
+              loading={state.loading}
+              disabled={!!jam && (state.loading || jamMissing)}
+              onToggle={() => { haptic(); void player.toggle(); }}
+            >
               <button
                 className="icon-button"
                 aria-label="Cerrar reproductor"
@@ -2921,7 +2954,7 @@ export default function App() {
                 <ChevronDown />
               </button>
               {/* Pull handle: the whole panel follows a downward drag from here (PlayerLayer). */}
-              <div className="player-dismiss-grip compact" aria-label={jam ? "JAM, " + JAM_STATUS[jam.status] : "Reproduciendo desde " + (current.source === "youtube" ? "YouTube" : "Spotify")}>
+              <div className={"player-dismiss-grip compact" + (!jam && current.source === "spotify" && !state.deviceName.includes("MURMUR") ? " long-label" : "")} aria-label={jam ? "JAM, " + JAM_STATUS[jam.status] : "Reproduciendo desde " + (current.source === "youtube" ? "YouTube" : "Spotify")}>
                 <b className={jam ? "jam-top-label" : undefined}>
                   {jam ? <span className={"jam-live" + (jam.status === "live" ? "" : " waiting")} role="status"><i /> JAM · {JAM_STATUS[jam.status]}</span> : current.source === "youtube"
                     ? "YouTube"
@@ -2957,8 +2990,9 @@ export default function App() {
                   <MoreVertical />
                 </button>}
               </div>
-            </div>
+            </PlayerTop>
             <div className="player-body">
+              <div className="player-now">
               <motion.div
                 className="cover-swipe"
                 drag={reduced ? false : "x"}
@@ -3014,20 +3048,10 @@ export default function App() {
                   )}
                 </button>}
               </div>
-              <div className="quality-line">
-                {!jamWait && <Badge source={current.source} />}
-                <span className={jam ? "jam-where" : undefined}>
-                  {jam ? (jamWait ? "" : !current.jamGuest ? "Suena en el teléfono del anfitrión" : current.jamGuest.id === jam.me ? "La pusiste tú" : "La puso " + current.jamGuest.name) : current.source === "spotify"
-                    ? (state.deviceName.includes("MURMUR")
-                        ? "SPOTIFY INTEGRADO"
-                        : "SPOTIFY CONNECT") +
-                      (state.deviceName ? " · " + state.deviceName : "")
-                    : current.offlinePath
-                      ? "DESCARGADA EN EL TELÉFONO"
-                      : "MEJOR CALIDAD DISPONIBLE"}
-                </span>
-                {state.playing && <Equalizer />}
-              </div>
+              {/* Only when there is something the header does not already say. */}
+              {playerNote && <div className="quality-line">
+                <span className={jam ? "jam-where" : undefined}>{playerNote}</span>
+              </div>}
               <SeekBar
                 key={current.queueId || current.id}
                 position={state.position}
@@ -3105,17 +3129,10 @@ export default function App() {
                   className="icon-button"
                   aria-label="Mostrar cola"
                   onClick={() => {
-                    setQueueVisible(true);
-                    setTimeout(
-                      () =>
-                        document
-                          .querySelector(".queue-anchor")
-                          ?.scrollIntoView({
-                            behavior: reduced ? "instant" : "smooth",
-                            block: "start",
-                          }),
-                      60,
-                    );
+                    haptic();
+                    document.querySelector(".queue-anchor")?.scrollIntoView({
+                      behavior: reduced ? "instant" : "smooth", block: "start",
+                    });
                   }}
                 >
                   <ListMusic size={23} />
@@ -3137,10 +3154,10 @@ export default function App() {
                 {isNative && <JamButton onOpen={() => nav.sheet("jam-start")} />}
                 </>}
               </div>
-              <p className="mix-mode-note">
-                {jam ? (jamMissing ? "Pide el enlace de nuevo o vuelve a intentar" : jam.status === "lost" ? "Se perdió la conexión: volviendo a entrar…"
-                  : jamDj ? "Eres DJ: toca una canción y suena en la JAM" : "Toca una canción y se añade a la JAM") : <>Mezcla automática · {modes.find((m) => m.value === state.mode)?.label}</>}
-              </p>
+              {jam && <p className="mix-mode-note">
+                {jamMissing ? "Pide el enlace de nuevo o vuelve a intentar" : jam.status === "lost" ? "Se perdió la conexión: volviendo a entrar…"
+                  : jamDj ? "Eres DJ: toca una canción y suena en la JAM" : "Toca una canción y se añade a la JAM"}
+              </p>}
               {state.error && (
                 <div className="error-box" role="alert">
                   <p>{state.error}</p>
@@ -3166,6 +3183,8 @@ export default function App() {
                   </button>
                 </div>
               )}
+              </div>
+              <div className="player-more">
               {!!current.chapters?.length && (
                 <section className="chapters">
                   <h2>En este concierto</h2>
@@ -3183,74 +3202,24 @@ export default function App() {
                   ))}
                 </section>
               )}
-              {!jamWait && <button
-                className="expand-section lyrics-anchor"
-                aria-expanded={lyricsOpen}
-                onClick={() => { bringLyrics.current = !lyricsOpen; setLyricsOpen(!lyricsOpen); }}
-              >
-                <span>Letras</span>
-                <ChevronDown className={lyricsOpen ? "rotate" : ""} />
-              </button>}
-              <AnimatePresence initial={false}>
-              {lyricsOpen && !jamWait && (
-                <Unfold key="lyrics">
-                <div className="lyrics">
-                  {lyrics.length ? (
-                    <SyncedLyrics
-                      lines={lyrics}
-                      position={state.position}
-                      onSeek={(seconds) => void guard(() => player.seek(seconds))}
-                    />
-                  ) : lyricsState?.result?.plain ? (
-                    <p className="lyrics-plain">{lyricsState.result.plain}</p>
-                  ) : lyricsState?.failed ? (
-                    <>
-                      <p role="status">No se pudo cargar la letra. Revisa tu conexión.</p>
-                      <button className="text-button" onClick={() => setLyricsRetry(value => value + 1)}>Reintentar letras</button>
-                    </>
-                  ) : !lyricsState ? (
-                    <div className="lyrics-loading" role="status" aria-label="Buscando letra">
-                      <span className="skeleton" />
-                      <span className="skeleton" />
-                      <span className="skeleton" />
-                    </div>
-                  ) : (
-                    <p>{lyricsState.result?.instrumental ? "Esta pista es instrumental." : "No encontramos la letra de esta versión."}</p>
-                  )}
-                  {(lyrics.length > 0 || lyricsState?.result?.plain) && (
-                    <small className="lyrics-credit">Letra · {lyricsState?.result?.source || "LRCLIB"}</small>
-                  )}
-                  {lyricsState && !lyrics.length && !lyricsState.result?.plain && !lyricsState.result?.instrumental &&
-                  <a className="text-button lyrics-genius" href={geniusLyricsUrl(current)}
-                    target="_blank" rel="noopener noreferrer" onClick={event => {
-                      if (!isNative || status.preview) return;
-                      event.preventDefault();
-                      void guard(() => Audio.openGeniusLyrics({ url: geniusLyricsUrl(current) }));
-                    }}>
-                    Buscar letra en Genius <ArrowUpRight size={16} aria-hidden="true" />
-                  </a>}
-                </div>
-                </Unfold>
-              )}
-              </AnimatePresence>
-              <button
-                className="expand-section queue-anchor"
-                aria-expanded={queueVisible}
-                onClick={() => setQueueVisible(!queueVisible)}
-              >
-                <span>
-                  A continuación{" "}
-                  <small>
-                    {Math.max(0, state.queue.length - state.index - 1)}
-                  </small>
-                </span>
-                <ChevronDown className={queueVisible ? "rotate" : ""} />
-              </button>
-              <AnimatePresence initial={false}>
-              {queueVisible && (
-                <Unfold key="queue">
+              {!jamWait && <LyricsCard
+                look={lyricsState}
+                position={state.position}
+                tone={tone}
+                onExpand={() => { haptic(); setLyricsOpen(true); }}
+                onRetry={() => setLyricsRetry(value => value + 1)}
+                geniusUrl={geniusLyricsUrl(current)}
+                onGenius={isNative && !status.preview
+                  ? () => void guard(() => Audio.openGeniusLyrics({ url: geniusLyricsUrl(current) })) : undefined}
+              />}
+              <section className="queue-section queue-anchor" aria-labelledby="queue-heading">
+                <header className="player-section-head">
+                  <h2 id="queue-heading">A continuación</h2>
+                  {upcoming.length > 0 && <span>{upcoming.length === 1 ? "1 canción" : upcoming.length + " canciones"}{upcomingLength ? " · " + upcomingLength : ""}</span>}
+                </header>
+                {!jam && !upcoming.length && <p className="jam-empty">No hay más canciones en la cola. MURMUR sigue con música parecida.</p>}
                 {jam && state.queue.length < 2 && <p className="jam-empty">La cola está vacía. Añade la siguiente canción.</p>}
-                <PlaybackQueue tracks={state.queue.slice(state.index + 1)}>
+                <PlaybackQueue tracks={upcoming}>
                   {(t, queueIndex, handlers) => (
                     <QueueRow
                       track={t}
@@ -3302,19 +3271,39 @@ export default function App() {
                         onClick={() => void player.playQueueEntry(t.queueId!)}
                       >
                         <strong><MarqueeTitle text={t.title} /></strong>
-                        <small>{t.smart && <span className="smart-mark">✦ Sugerida · </span>}{t.artist}{t.jamGuest && <span className="queue-guest">JAM · {jam && t.jamGuest.id === jam.me ? "Tú" : t.jamGuest.name}</span>}</small>
+                        <small>{t.smart && <span className="smart-mark" role="img" aria-label="Sugerida">✦ </span>}{t.artist}{t.jamGuest && <span className="queue-guest">JAM · {jam && t.jamGuest.id === jam.me ? "Tú" : t.jamGuest.name}</span>}</small>
                       </button>
-                      <Badge source={t.source} />
+                      {!!t.duration && <span className="queue-time">{time(t.duration)}</span>}
                     </QueueRow>
                   )}
                 </PlaybackQueue>
-                </Unfold>
-              )}
-              </AnimatePresence>
+              </section>
+              </div>
             </div>
           </>
         )}
       </PlayerLayer>
+      <AnimatePresence>
+        {expanded && lyricsOpen && current && !jamWait && (
+          <LyricsScreen
+            key="lyrics-screen"
+            track={current}
+            look={lyricsState}
+            position={state.position}
+            duration={length}
+            playing={state.playing && !state.loading}
+            loading={state.loading}
+            tone={tone}
+            locked={!!jam && !canSeek()}
+            onSeek={(seconds) => void guard(() => player.seek(seconds))}
+            onToggle={() => { haptic(); void player.toggle(); }}
+            onPrevious={() => { haptic(); void guard(() => player.previous()); }}
+            onNext={() => { haptic(); void guard(() => player.next()); }}
+            onClose={() => setLyricsOpen(false)}
+            onError={(message) => notify(message, "error")}
+          />
+        )}
+      </AnimatePresence>
       <AnimatePresence>
         {coverTarget && coverItem && (
           <CoverEditor
@@ -3368,6 +3357,8 @@ export default function App() {
                       ? "Compartir canción"
                       : jamSheet
                         ? "JAM"
+                        : homeSheet
+                          ? "Editar inicio"
                     : "Acciones de canción"
               }
               className="action-sheet"
@@ -3432,6 +3423,8 @@ export default function App() {
               ) : jamSheet ? (
                 <JamPanel key={jamInvitation ? "invite" : "own"} notify={notify} start={jamStart} invite={jamInvitation} onClose={() => nav.close("sheet")}
                   onEntered={nav.enterPlayer} onAdd={() => setTab("search")} onLeave={() => { nav.close("sheet"); exitJam(); }} />
+              ) : homeSheet ? (
+                <HomeEditor onMixChange={() => void clearMomentMixCache().then(refreshMoment)} />
               ) : sleepSheet ? (
                 <>
                   <h2>Temporizador de sueño</h2>

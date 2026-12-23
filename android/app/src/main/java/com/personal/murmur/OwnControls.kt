@@ -13,7 +13,9 @@ import kotlin.math.roundToInt
 
 /** The song's bar on the music screen, drawn by MURMUR: a round line and a knob that grows under the finger. */
 @SuppressLint("ViewConstructor")
-class ProgressTrack(context: Context, private val accent: Int) : View(context) {
+class ProgressTrack(context: Context, accent: Int) : View(context) {
+    var accent = accent
+        set(value) { if (field != value) { field = value; invalidate() } }
     /** Told while the finger moves. */
     var onPreview: (Float) -> Unit = {}
     /** Told once, when the finger lets go. */
@@ -38,14 +40,14 @@ class ProgressTrack(context: Context, private val accent: Int) : View(context) {
         val end = width - inset
         val x = inset + (end - inset) * fraction
         ink.strokeCap = Paint.Cap.ROUND
-        ink.strokeWidth = dp(if (seeking) 7f else 5f)
-        ink.color = 0xFF373340.toInt()
+        ink.strokeWidth = dp(if (seeking) 9f else 5f)
+        ink.color = 0x3DFFFFFF
         canvas.drawLine(inset, y, end, y, ink)
         ink.color = accent
         if (x > inset) canvas.drawLine(inset, y, x, y, ink)
         if (!locked && isEnabled) {
             if (seeking || isFocused) { ink.alpha = 60; canvas.drawCircle(x, y, dp(17f), ink); ink.alpha = 255 }
-            canvas.drawCircle(x, y, dp(if (seeking) 10f else 8f), ink)
+            canvas.drawCircle(x, y, dp(if (seeking) 9f else 6f), ink)
         }
     }
     private fun letGo() { seeking = false; invalidate() }

@@ -23,14 +23,19 @@ export function useFitCover(open: boolean, trackKey: string) {
   }, [open, trackKey]);
 }
 
+/** Room left under the controls (px): the next section shows its heading, so it is clear the player goes on. */
+const PEEK = 66;
+
 /**
  * One fitting pass on the player. Measured in the player's own pixels, so it also holds while a finger
  * moves and scales the player (pull to close, swipe up to open).
  */
 export function fitCover(player: HTMLElement) {
   const cover = player.querySelector<HTMLElement>(".ambient-cover");
-  const last = player.querySelector<HTMLElement>(".mix-mode-note") ?? player.querySelector<HTMLElement>(".transport");
+  const last = [".mix-mode-note", ".mix-controls", ".transport"].map((q) => player.querySelector<HTMLElement>(q)).find(Boolean);
   if (!cover || !last) return;
+  const more = player.querySelector<HTMLElement>(".player-more");
+  const twoColumns = !!more && more.offsetLeft > cover.offsetWidth;
   const max = Math.min(player.clientWidth - 40, 420);
   // Two passes: the second corrects any wrap the first size caused.
   for (let pass = 0; pass < 2; pass++) {
@@ -39,7 +44,7 @@ export function fitCover(player: HTMLElement) {
     const current = cover.getBoundingClientRect().width / scale;
     // The player rests at the top of the screen: measure from its own top edge, wherever it is right now.
     const bottom = (last.getBoundingClientRect().bottom - box.top) / scale + player.scrollTop;
-    const spare = window.innerHeight - 14 - bottom;
+    const spare = window.innerHeight - (twoColumns ? 28 : PEEK) - bottom;
     const size = Math.round(Math.max(150, Math.min(max, current + spare)));
     if (Math.abs(size - current) < 2) break;
     player.style.setProperty("--cover-fit", `${size}px`);

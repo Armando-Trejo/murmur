@@ -44,6 +44,8 @@ export function artworkOptions(item?: Artwork, large: boolean | ArtworkSize = fa
   const safe = original && /^(https:\/\/|data:image\/)/.test(original) ? original : undefined;
   const id = item?.videoId && /^[\w-]{11}$/.test(item.videoId) ? item.videoId : undefined;
   const size = tier === "large" ? 1200 : tier === "medium" ? 544 : 300;
+  // Cards asked for by name get the 720p frame; mqdefault (320 px) looks soft on them.
+  const sharp = large === "medium";
   large = tier === "large";
   const custom = item?.customArtwork && /^data:image\/(?:jpeg|png|webp);base64,/.test(item.customArtwork) ? item.customArtwork : undefined;
   if (custom) return [custom, ...artworkOptions({ artworkUrl: item?.artworkUrl, videoId: item?.videoId }, tier)];
@@ -51,7 +53,8 @@ export function artworkOptions(item?: Artwork, large: boolean | ArtworkSize = fa
     ? large
       ? [`https://i.ytimg.com/vi/${id}/maxresdefault.jpg`, `https://i.ytimg.com/vi/${id}/hq720.jpg`,
         `https://i.ytimg.com/vi/${id}/hqdefault.jpg`]
-      : [`https://i.ytimg.com/vi/${id}/mqdefault.jpg`, `https://i.ytimg.com/vi/${id}/hqdefault.jpg`]
+      : [...(sharp ? [`https://i.ytimg.com/vi/${id}/hq720.jpg`] : []),
+        `https://i.ytimg.com/vi/${id}/mqdefault.jpg`, `https://i.ytimg.com/vi/${id}/hqdefault.jpg`]
     : [];
   if (!safe) return frames;
   if (videoFrame.test(safe)) return [...new Set([...frames, safe])];

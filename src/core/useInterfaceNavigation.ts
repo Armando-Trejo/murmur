@@ -4,7 +4,7 @@ import { resolveView, type ViewId } from "./navigation";
 import { navTransitionKind, startNavTransition } from "./viewTransition";
 import type { QueueItem } from "./types";
 type Sheet = {
-  kind: "actions" | "picker" | "shared" | "create" | "sleep" | "share" | "jam" | "jam-start";
+  kind: "actions" | "picker" | "shared" | "create" | "sleep" | "share" | "jam" | "jam-start" | "home";
   track?: QueueItem;
   parentTrack?: QueueItem;
 };
@@ -16,7 +16,7 @@ export interface InterfaceRoute {
   artistId?: string;
   directory?: "artists" | "albums" | "insights";
   player?: boolean;
-  panel?: "queue" | "lyrics";
+  panel?: "lyrics";
   sheet?: Sheet;
 }
 function href(route: InterfaceRoute) {

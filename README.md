@@ -35,6 +35,7 @@ MURMUR junta en una sola app la música que tienes en **Spotify** y en **YouTube
 
 - **Spotify dentro de MURMUR.** Suena desde Spotify sin abrir su app; si una canción falla, MURMUR pone la misma grabación de YouTube Music.
 - **YouTube Music con tu cuenta.** Tus playlists, mixes, álbumes y recomendaciones.
+- **Inicio a tu manera.** Elige qué secciones ves y en qué orden, o empieza con un estilo parecido a YouTube Music o a Spotify.
 - **Inicio que se renueva.** Desliza hacia abajo y «Para ti» cambia: secciones según el ánimo, otras canciones al frente y otras de tus favoritas de Spotify.
 - **Recomendaciones de las dos plataformas.** MURMUR junta lo que escuchas en Spotify y en YouTube Music para elegir lo que sigue, el aleatorio y las playlists de «Hecho para ti», con música que aún no has oído.
 - **La JAM en tu propio reproductor.** Si ya tienes MURMUR, el enlace abre la app y la JAM se ve y se maneja en el reproductor de siempre: carátula, cola, letra y voz. Toca cualquier canción y se va a la JAM.
@@ -43,8 +44,8 @@ MURMUR junta en una sola app la música que tienes en **Spotify** y en **YouTube
 - **La música no se detiene.** Después de una canción suelta vienen otras afines a ese artista y a tu gusto, distintas cada vez, y la cola se rellena sola.
 - **Voz «Ok MURMUR».** Pide una canción, un artista o un mix sin tocar la pantalla. Entiende pedidos vagos como YouTube: «iwachu» es «Chop Suey!».
 - **Android Auto.** Tu biblioteca y tus mixes en la pantalla del coche.
-- **Letras sincronizadas.** La línea que suena se ilumina; toca una para saltar a ese momento.
-- **Pantalla musical.** Un visualizador que se mueve con el audio y los colores de la portada.
+- **Letra y cola al deslizar.** Baja en el reproductor y ahí están; la línea que suena se ilumina. Toca la letra para verla completa.
+- **Pantalla musical.** Con el teléfono bloqueado, luz con los colores de la portada que responde a cada golpe de la canción.
 - **Widget.** Controla lo que suena desde la pantalla de inicio.
 - **Descarga playlists, álbumes y canciones.** Toca Descargar y escúchalos sin conexión, también los de Spotify. Lo que falta sigue solo al volver la señal.
 - **Descargas inteligentes.** Guarda lo que más escuchas solo cuando estás en Wi‑Fi, para oírlo sin datos.

@@ -23,7 +23,7 @@ import { fitCover } from "../core/useFitCover";
 const center = (rect: DOMRect) => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
 const visible = (rect: DOMRect) => rect.width > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight + 1;
 /** Controls that own vertical drags (or scroll on their own): a pull never starts on them. */
-const OWN_DRAG = "input,select,textarea,.seek-wrap,.drag-handle,.lyrics-scroller";
+const OWN_DRAG = "input,select,textarea,.seek-wrap,.drag-handle,.lyrics-scroller:not(.preview)";
 /** The cover of the song on screen in the mini player (a swap briefly shows the outgoing one too). */
 const miniCover = () =>
   document.querySelector<HTMLElement>(".mini-info .mini-track:not([data-leaving]) .cover") ??

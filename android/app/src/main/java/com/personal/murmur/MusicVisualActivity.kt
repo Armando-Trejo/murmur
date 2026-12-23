@@ -92,8 +92,20 @@ class MusicVisualActivity : Activity() {
         return super.dispatchTouchEvent(event)
     }
     private var artworkJob: Job? = null
-    private val accent = 0xFFE6DAFF.toInt()
-    private val secondary = 0xFFB9B3C5.toInt()
+    /** The light tint of the artwork: the controls wear the colour of the song. */
+    private var accent = 0xFFE6DAFF.toInt()
+    private val secondary = 0xB8FFFFFF.toInt()
+    private var tinting: ValueAnimator? = null
+    private fun tint(color: Int) {
+        tinting?.cancel()
+        fun wear(c: Int) { accent = c; timeline.accent = c; slide.accent = c; play.invalidate() }
+        if (!art.allowMotion || !active) { wear(color); return }
+        tinting = ValueAnimator.ofArgb(accent, color).apply {
+            duration = 700
+            addUpdateListener { wear(it.animatedValue as Int) }
+            start()
+        }
+    }
     private val update = object : Runnable {
         override fun run() {
             if (!active) return
@@ -112,7 +124,7 @@ class MusicVisualActivity : Activity() {
             setClock(android.text.format.DateFormat.format(if (hours24) "H:mm" else "h:mm", now).toString(),
                 if (hours24) "" else android.text.format.DateFormat.format("a", now).toString().lowercase(Locale.getDefault()),
                 android.text.format.DateFormat.getTimeFormat(this@MusicVisualActivity).format(now))
-            date.updateText(android.text.format.DateFormat.format("EEE, d MMM", now).toString().replace(".", ""))
+            date.updateText(java.text.SimpleDateFormat("EEEE d 'de' MMMM", Locale("es", "MX")).format(now))
             val state = if (service.spotifyActive) service.integratedState() else null
             val position = (state?.optLong("progress_ms") ?: service.youtubePositionMs).coerceAtLeast(0L)
             val reportedDuration = if (service.spotifyActive) {
@@ -161,7 +173,7 @@ class MusicVisualActivity : Activity() {
             view.setPadding(cutout.left, cutout.top, cutout.right, cutout.bottom)
             insets
         }
-        art = AuraStageView(this)
+        art = AuraStageView(this).apply { onTint = ::tint }
         root.addView(art, FrameLayout.LayoutParams(-1, -1))
         val header = createHeader(wide)
         val panel = createControls(wide)
@@ -172,18 +184,6 @@ class MusicVisualActivity : Activity() {
             if (wide) Gravity.END or Gravity.CENTER_VERTICAL else Gravity.BOTTOM)
         root.addView(header, headerParams)
         root.addView(panel, panelParams)
-        val brand = TextView(this).apply {
-            setText(R.string.app_name)
-            textSize = 10.5f
-            letterSpacing = .42f
-            setTextColor(0x9EE6DAFF.toInt())
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        root.addView(brand, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
-            setMargins(dp(22), dp(29), 0, 0)
-        })
-
         val close = TransportButton(Control.Close, "Volver a MURMUR") { leave() }
         val closeParams = FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.END).apply {
             setMargins(0, dp(12), dp(12), 0)
@@ -203,25 +203,23 @@ class MusicVisualActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
         setPadding(dp(18), dp(if (wide) 14 else 28), dp(18), dp(4))
-        date = label(if (wide) 10.5f else 11.5f, secondary, "sans-serif-condensed", Typeface.BOLD).apply {
+        date = label(if (wide) 14f else 16f, 0xE0FFFFFF.toInt(), "sans-serif-medium").apply {
             gravity = Gravity.CENTER
             maxLines = 1
-            isAllCaps = true
-            letterSpacing = .3f
         }
         addView(date)
-        // A large, light clock in the system's modern sans (thin weight, tabular figures, tight tracking).
+        // A large, solid clock in the system's own sans: read at a glance, over any artwork.
         clock = TextView(this@MusicVisualActivity).apply {
             gravity = Gravity.CENTER
             maxLines = 1
             includeFontPadding = false
-            textSize = if (wide) 54f else 76f
+            textSize = if (wide) 58f else 84f
             setTextColor(0xFFF7F3FD.toInt())
-            typeface = if (android.os.Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), 250, false)
-                else Typeface.create("sans-serif-light", Typeface.NORMAL)
+            typeface = if (android.os.Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), 600, false)
+                else Typeface.create("sans-serif-medium", Typeface.NORMAL)
             letterSpacing = -.045f
             fontFeatureSettings = "tnum"
-            setPadding(0, dp(if (wide) 4 else 8), 0, dp(2))
+            setPadding(0, dp(if (wide) 2 else 4), 0, dp(2))
         }
         addView(clock, LinearLayout.LayoutParams(-1, -2))
     }
@@ -230,22 +228,20 @@ class MusicVisualActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         // Without the beat strip the controls sit higher, easier to reach.
         setPadding(dp(if (wide) 18 else 26), dp(9), dp(if (wide) 18 else 26), dp(if (wide) 7 else 46))
-        title = label(if (wide) 25f else 31f, 0xFFF7F3FD.toInt(), "sans-serif-condensed", Typeface.BOLD).apply {
+        title = label(if (wide) 22f else 26f, Color.WHITE, "sans-serif", Typeface.BOLD).apply {
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.MARQUEE
             marqueeRepeatLimit = -1
             isSelected = true
-            letterSpacing = -.012f
+            letterSpacing = -.015f
             includeFontPadding = false
         }
         addView(title, LinearLayout.LayoutParams(-1, -2))
-        artist = label(12f, 0xD9E6DAFF.toInt(), "sans-serif-medium").apply {
+        artist = label(if (wide) 15f else 17f, 0xC7FFFFFF.toInt()).apply {
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
-            isAllCaps = true
-            letterSpacing = .2f
         }
-        addView(artist, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
+        addView(artist, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         timeline = ProgressTrack(this@MusicVisualActivity, accent).apply {
             contentDescription = "Posición de reproducción"
             onPreview = { elapsed.updateText(formatTime((durationMs * it).toLong())) }
@@ -253,14 +249,12 @@ class MusicVisualActivity : Activity() {
         }
         addView(timeline, LinearLayout.LayoutParams(-1, dp(48)))
         val times = LinearLayout(this@MusicVisualActivity)
-        elapsed = label(12.5f, accent, "sans-serif-condensed", Typeface.BOLD).apply {
+        elapsed = label(13f, secondary, "sans-serif-medium").apply {
             fontFeatureSettings = "tnum"
-            letterSpacing = .08f
         }
-        total = label(12.5f, secondary, "sans-serif-condensed", Typeface.BOLD).apply {
+        total = label(13f, secondary, "sans-serif-medium").apply {
             gravity = Gravity.END
             fontFeatureSettings = "tnum"
-            letterSpacing = .08f
         }
         times.addView(elapsed, LinearLayout.LayoutParams(0, -2, 1f))
         times.addView(total, LinearLayout.LayoutParams(0, -2, 1f))
@@ -404,6 +398,7 @@ class MusicVisualActivity : Activity() {
         PocketGuard.unwatch(this)
         handler.removeCallbacks(relock)
         art.running = false
+        tinting?.end()
         controlsPanel.animate().cancel()
         controlsPanel.alpha = 1f
         controlsPanel.translationY = 0f
@@ -425,6 +420,7 @@ class MusicVisualActivity : Activity() {
     ) : Button(this@MusicVisualActivity) {
         private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
         private val glyph = Path()
+        private val soft = android.graphics.CornerPathEffect(dp(4).toFloat())
         init {
             text = label
             contentDescription = label
@@ -446,18 +442,27 @@ class MusicVisualActivity : Activity() {
             val cx = width / 2f
             val cy = height / 2f
             val main = control == Control.Play
-            val radius = min(cx, cy) * if (main) .88f else .71f
+            val radius = min(cx, cy) * if (main) .92f else .71f
             ink.style = Paint.Style.FILL
-            ink.color = if (main) accent else 0xFF20212C.toInt()
-            ink.alpha = if (isPressed) 195 else 255
+            ink.pathEffect = null
+            // Only the main action has a body; the others are plain glyphs that light up under the finger.
+            ink.color = when {
+                main -> accent
+                isPressed || isFocused -> 0x33FFFFFF
+                control == Control.Close -> 0x1FFFFFFF
+                else -> Color.TRANSPARENT
+            }
+            if (main && isPressed) ink.alpha = 205
             canvas.drawCircle(cx, cy, radius, ink)
-            ink.style = Paint.Style.STROKE
-            ink.strokeWidth = dp(1).toFloat()
-            ink.color = if (isFocused) Color.WHITE else 0x30FFFFFF
-            canvas.drawCircle(cx, cy, radius, ink)
-            ink.style = Paint.Style.FILL
-            ink.color = if (main) 0xFF20182B.toInt() else 0xFFF1EBF9.toInt()
-            val unit = radius * .44f
+            if (isFocused) {
+                ink.style = Paint.Style.STROKE
+                ink.strokeWidth = dp(2).toFloat()
+                ink.color = Color.WHITE
+                canvas.drawCircle(cx, cy, radius, ink)
+                ink.style = Paint.Style.FILL
+            }
+            ink.color = if (main) 0xFF14101C.toInt() else Color.WHITE
+            val unit = radius * if (main || control == Control.Close) .40f else .50f
             when {
                 control == Control.Close -> {
                     ink.strokeWidth = dp(2).toFloat()
@@ -466,8 +471,8 @@ class MusicVisualActivity : Activity() {
                     canvas.drawLine(cx+unit*.7f, cy-unit*.7f, cx-unit*.7f, cy+unit*.7f, ink)
                 }
                 main && text.toString() == "Pausar" -> {
-                    canvas.drawRoundRect(cx-unit*.64f, cy-unit, cx-unit*.21f, cy+unit, 2f, 2f, ink)
-                    canvas.drawRoundRect(cx+unit*.21f, cy-unit, cx+unit*.64f, cy+unit, 2f, 2f, ink)
+                    canvas.drawRoundRect(cx-unit*.74f, cy-unit, cx-unit*.20f, cy+unit, unit*.16f, unit*.16f, ink)
+                    canvas.drawRoundRect(cx+unit*.20f, cy-unit, cx+unit*.74f, cy+unit, unit*.16f, unit*.16f, ink)
                 }
                 else -> {
                     val direction = if (control == Control.Back) -1 else 1
@@ -478,10 +483,12 @@ class MusicVisualActivity : Activity() {
                     glyph.lineTo(center+unit*.83f*direction, cy)
                     glyph.lineTo(center-unit*.64f*direction, cy+unit)
                     glyph.close()
+                    ink.pathEffect = soft
                     canvas.drawPath(glyph, ink)
+                    ink.pathEffect = null
                     if (!main) {
                         val bar = center + unit * 1.02f * direction
-                        canvas.drawRoundRect(bar-unit*.11f, cy-unit, bar+unit*.11f, cy+unit, 1f, 1f, ink)
+                        canvas.drawRoundRect(bar-unit*.13f, cy-unit*.94f, bar+unit*.13f, cy+unit*.94f, unit*.13f, unit*.13f, ink)
                     }
                 }
             }

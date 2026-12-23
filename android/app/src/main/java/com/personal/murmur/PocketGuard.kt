@@ -66,7 +66,9 @@ object PocketGuard : SensorEventListener {
 
 /** "Desliza para usar los controles": the knob has to be dragged almost to the other end. */
 @SuppressLint("ViewConstructor")
-class SlideToControl(context: Context, private val accent: Int, private val onOpen: () -> Unit) : View(context) {
+class SlideToControl(context: Context, accent: Int, private val onOpen: () -> Unit) : View(context) {
+    var accent = accent
+        set(value) { if (field != value) { field = value; invalidate() } }
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private val words = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); textAlign = Paint.Align.CENTER

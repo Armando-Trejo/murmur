@@ -1,3 +1,4 @@
+import { homeLayout } from "./homeLayout";
 import { Voice, isNative } from "../native";
 import { tasteHistory } from "./tasteGuard";
 import { db } from "./db";
@@ -86,7 +87,8 @@ const SHORT_FRESH_MS = 5 * 60_000;
 export const MIN_WINDOW_PLAYS = 12;
 /** A mix shorter than this is completed from the catalogue. */
 const MIN_TRACKS = 10;
-const YOURS_SHARE = 0.55;
+/** Part of the mix that is already yours, as chosen in «Editar inicio». */
+const YOURS_SHARE = { known: 0.85, balanced: 0.55, new: 0.25 } as const;
 const CACHE_KEY = "moment:mix:v1";
 
 const lead = (artist: string) => creditedArtists(artist)[0] ?? artist;
@@ -501,7 +503,7 @@ async function build(now: Date, { size = 25, random = Math.random }: MomentMixOp
   const library = stored.filter((t) => !t.deleted);
   const profile = momentProfile(history, library, now);
   const songs = profile.basis === "taste" ? await withMood(profile.songs, profile.moment.mood) : profile.songs;
-  const yours = pickYours(songs, Math.round(size * YOURS_SHARE), { artists: profile.artists, random });
+  const yours = pickYours(songs, Math.round(size * YOURS_SHARE[homeLayout().mix]), { artists: profile.artists, random });
   const exclude = new Set([...profile.recent, ...profile.pool, ...yours.map(songKey), ...stored.filter((t) => t.deleted).map(songKey)]);
   const wanted = size - yours.length;
   const discoveries = await discover(profile, yours, wanted, exclude, random);

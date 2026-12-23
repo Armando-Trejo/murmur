@@ -82,7 +82,7 @@ export function Cover({
       onError={next}
       onLoad={(event) => {
         // YouTube answers a missing maxres frame with a tiny grey placeholder instead of an error.
-        if (large && artwork.includes("i.ytimg.com/vi/") && event.currentTarget.naturalWidth < 480 &&
+        if (/i\.ytimg\.com\/vi\/.+\/(?:maxres|hq720)/.test(artwork) && event.currentTarget.naturalWidth < 480 &&
             current.index < candidates.length - 1) next();
       }}
     />

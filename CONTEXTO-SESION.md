@@ -10,7 +10,15 @@ Léelo primero si continúas MURMUR en otra PC u otra sesión. El detalle técni
 - No escribir contraseñas en formularios. Las sesiones de YouTube Music y Spotify las inicia él en el teléfono.
 - No inventar resultados: lo probado en el teléfono se dice como probado, y lo demás como no verificado.
 
-## Estado actual: 2.27.0 (code 52)
+## Estado actual: 2.28.0 (code 53)
+- **Inicio editable** (`src/core/homeLayout.ts`, `src/core/homePicks.ts`, `src/components/HomeSections.tsx`, `src/components/HomeEditor.tsx`): diez secciones que se ordenan y se ocultan, cuatro estilos listos («MURMUR», «Como YouTube Music», «Como Spotify», «Esencial») y «El tuyo». Se guarda en `murmur.homeLayout` y entra al respaldo. Una sección nueva en una versión futura llega oculta para no mover el Inicio de nadie. Se abre con el icono de cuadros de la barra, al final de Inicio y en Opciones.
+- **`HomeFeed.tsx` ahora es `ProviderFeed`**, uno por proveedor. Al pedir una carátula `medium` se usa el cuadro de 720p de YouTube y, si no existe, el de siempre.
+- **Reproductor** (`PlayerLyrics.tsx`, `PlayerTop.tsx`, `src/v228.css`): la letra y la cola siguen debajo al deslizar. La vista previa de la letra avanza sola, pero no recibe el deslizamiento: el dedo siempre mueve la página y llega a la cola. La letra completa se abre tocándola.
+- **Textos quitados:** la fuente repetida bajo el título y «Mejor calidad disponible».
+- **Visualizador de bloqueo** (`LightField.kt`, `AuraStageView.kt`): luz con los colores de la portada y una onda por golpe; sombreador AGSL en Android 13+ y versión de procesador en los anteriores. Sustituye a `DotMatrix` y `LiquidField`.
+- `scripts/experience-qa.mjs` está obsoleto desde la 2.5.1: busca elementos que ya no existen.
+
+## Antes: 2.27.0 (code 52)
 - **La JAM es el reproductor de la app** (`src/core/jamPlayer.ts`): al ser invitado, `player` (`AudioOrchestrator.ts`) muestra y controla el teléfono anfitrión; `ownPlayer` es siempre la música propia. Mini reproductor, reproductor completo, cola, letra, voz y cualquier canción que se toque actúan sobre la JAM. Ya no hay franja ni pantalla aparte (`JamStrip` y `JamRoom` se quitaron); la hoja de la JAM solo dice quién eres y permite salir.
 - **DJ y demás invitados:** el DJ pausa, salta, adelanta y lo que toca suena; los demás añaden a la cola. Adelantar exige que el anfitrión también tenga 2.27 (`seek: 1` en el estado).
 - **El enlace abre la app** (App Links): `autoVerify` en el manifiesto y `https://armando-trejo.github.io/.well-known/assetlinks.json`, en el repositorio público `Armando-Trejo/Armando-Trejo.github.io`. **No borrar ese repositorio**; si cambia la llave de firma, hay que cambiar la huella ahí. La página de invitados además intenta abrir la app una vez por visita.

@@ -1,14 +1,15 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ArrowUpRight, ChevronRight, Play, RefreshCw } from "lucide-react";
 import { Audio, Auth, isNative, type ConnectionStatus, type FeedItem, type FeedShelf } from "../native";
 import { unwrapSpotifyTrack } from "../core/SpotifyLibrary";
 import { settle } from "../core/motion";
+import type { HomeCards } from "../core/homeLayout";
 import type { QueueItem } from "../core/types";
 import { getTaste } from "../core/taste";
 import { byTaste, feedMoods, moodShelves, nextFeedRound, pickWindow, rotateShelves, withoutGeneric } from "../core/feedRotation";
 
-type Provider = "youtube" | "spotify";
+export type Provider = "youtube" | "spotify";
 type Feed = { shelves: FeedShelf[]; loading: boolean; error?: string };
 const empty: Feed = { shelves: [], loading: false };
 const names = { youtube: "YouTube Music", spotify: "Spotify" };
@@ -54,7 +55,7 @@ async function loadFeed(provider: Provider, round: number): Promise<FeedShelf[]>
     .map(unwrapSpotifyTrack).filter((t): t is QueueItem => !!t && !seen.has(t.id) && !!seen.add(t.id));
   const tracks = pickWindow(pool, round, 20);
   return tracks.length ? [{
-    title: "Tus favoritos en Spotify",
+    title: "Tus favoritos de estas semanas",
     items: tracks.map(track => ({
       id: track.id, title: track.title, subtitle: track.artist, artworkUrl: track.artworkUrl, track,
     })),
@@ -88,44 +89,33 @@ function useProviderFeed(provider: Provider, account: number | undefined, enable
   return account !== undefined && result?.account === account ? result.feed : empty;
 }
 
-function FeedSource({ children }: { children: ReactNode }) {
-  const reduced = useReducedMotion();
-  const present = useIsPresent();
-  return <motion.div className="feed-source" aria-hidden={!present || undefined}
-    ref={element => { if (element) element.inert = !present; }}
-    initial={{ opacity: 0, y: reduced ? 0 : 8 }} animate={{ opacity: 1, y: 0 }}
-    exit={{ opacity: 0, y: reduced ? 0 : -4, transition: { duration: 0.13 } }}
-    transition={{ duration: reduced ? 0.1 : 0.23, ease: settle }}>
-    {children}
-  </motion.div>;
-}
-
-export function HomeFeed({ active, status, onPlay, onCollection, onConnect, renderArt, refreshSignal = 0, onLoading }: {
+/** One provider's recommendations on Inicio, with the covers laid out as chosen in «Editar inicio». */
+export function ProviderFeed({ provider, cards, active, status, invite, onPlay, onCollection, onConnect, renderArt, refreshSignal = 0, onLoading }: {
+  provider: Provider;
+  cards: HomeCards;
   active: boolean;
+  /** Without any account, the first of the two offers to connect; a disconnected one is otherwise silent. */
+  invite?: boolean;
   /** Bumped by «deslizar hacia abajo» on Inicio: asks every source again. */
   refreshSignal?: number;
-  onLoading?: (loading: boolean) => void;
+  onLoading?: (provider: Provider, loading: boolean) => void;
   status: ConnectionStatus;
   onPlay: (items: QueueItem[], index: number) => void;
   onCollection: (item: FeedItem) => void;
   onConnect: () => void;
   renderArt: (item: FeedItem) => ReactNode;
 }) {
-  const [filter, setFilter] = useState<"all" | Provider>("all");
   const [expanded, setExpanded] = useState<string[]>([]);
   const [revision, setRevision] = useState(0);
   const [started, setStarted] = useState(active);
   const [error, setError] = useState("");
   const reduced = useReducedMotion();
   useEffect(() => { if (active) setStarted(true); }, [active]);
-  const spotify = !!(status.spotify || status.oauth);
-  const youtube = !!(status.youtubeSession || status.youtube);
-  const feeds = {
-    youtube: useProviderFeed("youtube", isNative && youtube ? status.youtubeRevision ?? 0 : undefined, started, revision + refreshSignal),
-    spotify: useProviderFeed("spotify", isNative && spotify ? status.spotifyRevision ?? 0 : undefined, started, revision + refreshSignal),
-  };
-  const anyLoading = feeds.youtube.loading || feeds.spotify.loading;
-  useEffect(() => { onLoading?.(anyLoading); }, [anyLoading]);
+  const connected = provider === "youtube" ? !!(status.youtubeSession || status.youtube) : !!(status.spotify || status.oauth);
+  const account = (provider === "youtube" ? status.youtubeRevision : status.spotifyRevision) ?? 0;
+  const feed = useProviderFeed(provider, isNative && connected ? account : undefined, started, revision + refreshSignal);
+  useEffect(() => { onLoading?.(provider, feed.loading); }, [feed.loading]);
+  useEffect(() => () => onLoading?.(provider, false), []);
   // Back to MURMUR after a while: the providers' algorithms have new picks, ask again.
   useEffect(() => {
     let hiddenAt = 0;
@@ -136,105 +126,84 @@ export function HomeFeed({ active, status, onPlay, onCollection, onConnect, rend
     document.addEventListener("visibilitychange", change);
     return () => document.removeEventListener("visibilitychange", change);
   }, []);
-  // "Todos" shows only the connected sources: a disconnected one is a choice made in Conexiones,
-  // not something to nag about at the top of Home. Its own filter still offers to connect it.
-  const linked = (["youtube", "spotify"] as const).filter(provider => provider === "youtube" ? youtube : spotify);
-  const providers: Provider[] = filter !== "all" ? [filter] : status.preview || !linked.length ? ["youtube", "spotify"] : [...linked];
   if (!isNative) return null;
+  if (!connected) return invite ? (
+    <section className="home-block home-invite" aria-label="Conectar tu música">
+      <h2>Trae tu música</h2>
+      <p className="feed-note">Conecta YouTube Music o Spotify y aquí verás lo que te recomiendan.</p>
+      <button className="button" onClick={onConnect}>Conectar</button>
+    </section>
+  ) : null;
+  const shown = cards === "medium" ? 6 : 4;
   return (
-    <section className="home-feed" aria-label={status.preview ? "Demostración de Inicio" : "Descubre música"}>
+    <section className={"home-feed feed-" + provider} aria-label={names[provider]} aria-busy={feed.loading}>
       <div className="feed-heading">
-        <h1>{status.preview ? "Explorar la demo" : "Para ti"}</h1>
-        {(youtube || spotify) && (
-          <button className="icon-button feed-refresh" type="button" aria-label="Actualizar selección"
-            onClick={() => setRevision(value => value + 1)}
-            disabled={providers.some(provider => feeds[provider].loading)}>
-            <RefreshCw size={19} />
+        <h2>{names[provider]}</h2>
+        <span className="feed-tools">
+          <button className="icon-button feed-refresh" type="button" aria-label={`Actualizar ${names[provider]}`} disabled={feed.loading}
+            onClick={() => setRevision(value => value + 1)}>
+            <RefreshCw size={18} className={feed.loading ? "spin" : undefined} />
           </button>
-        )}
-      </div>
-      <div className="pills feed-filters" aria-label="Fuente de la música">
-        {(["all", "youtube", "spotify"] as const).map(value => (
-          <button key={value} className={filter === value ? "active" : ""}
-            aria-pressed={filter === value} onClick={() => setFilter(value)}>
-            {value === "all" ? "Todos" : names[value]}
-          </button>
-        ))}
+          {!status.preview && <button className="icon-button feed-external" aria-label={`Abrir la app de ${names[provider]}`}
+            onClick={() => {
+              setError("");
+              void Audio.openProviderHome({ provider }).catch(() => setError(`No se pudo abrir ${names[provider]}.`));
+            }}>
+            <ArrowUpRight size={20} aria-hidden="true" />
+          </button>}
+        </span>
       </div>
       {error && <p className="feed-note" role="alert">{error}</p>}
-      <div className="feed-sources">
-        <AnimatePresence initial={false}>
-          {providers.map(provider => {
-            const connected = provider === "youtube" ? youtube : spotify;
-            const feed = feeds[provider];
-            return <FeedSource key={provider}>
-              <div className="feed-heading">
-                <h2>{status.preview ? names[provider] : provider === "youtube" ? "Tu Inicio de YouTube Music" : "Tu actividad en Spotify"}</h2>
-                {!status.preview && <button className="text-button feed-external"
-                  aria-label={`Abrir Inicio en ${names[provider]}`}
-                  onClick={() => {
-                    setError("");
-                    void Audio.openProviderHome({ provider }).catch(() => setError(`No se pudo abrir ${names[provider]}.`));
-                  }}>
-                  Abrir Inicio <ArrowUpRight size={15} aria-hidden="true" />
-                </button>}
-              </div>
-              {status.preview && connected && <p className="feed-note">Pistas de ejemplo para probar la interfaz.</p>}
-              {!connected ? <p className="feed-note">{names[provider]} no está conectado.{" "}
-                  <button className="text-button" onClick={onConnect}>Conectar</button></p>
-                : feed.loading && !feed.shelves.length ? <div className="feed-skeleton" role="status" aria-label="Cargando tu música">
-                    <span className="skeleton feed-skeleton-title" />
-                    <div className="feed-grid">
-                      {[0, 1, 2, 3].map(index => <span className="feed-card" key={index} aria-hidden="true">
-                        <span className="skeleton feed-skeleton-cover" />
-                        <span className="skeleton feed-skeleton-line" />
-                        <span className="skeleton feed-skeleton-line short" />
-                      </span>)}
-                    </div>
-                  </div>
-                : feed.error ? <p className="feed-note" role="status">{feed.error}</p>
-                : !feed.shelves.length ? <p className="feed-note">No hay música disponible en esta sección.</p> : null}
-              {feed.shelves.map((shelf, index) => {
-                const key = `${provider}-${index}`;
-                const more = expanded.includes(key);
-                const items = more ? shelf.items : shelf.items.slice(0, 4);
-                const queue = shelf.items.flatMap(item => item.track ? [item.track] : []);
-                return <div className="feed-shelf" key={key}>
-                  <div className="feed-heading">
-                    <h3>{shelf.title}</h3>
-                    {shelf.items.length > 4 && <button className="text-button feed-more" aria-expanded={more}
-                      onClick={() => setExpanded(current => more ? current.filter(id => id !== key) : [...current, key])}>
-                      {more ? "Ver menos" : "Ver más"}
-                    </button>}
-                  </div>
-                  <div className="feed-grid">
-                    <AnimatePresence initial={false} mode="popLayout">
-                      {items.map(item => <motion.button type="button" className="feed-card" key={item.id}
-                        aria-label={item.track ? `Reproducir ${item.title}` : `Abrir ${item.title}`}
-                        initial={{ opacity: 0, y: reduced ? 0 : 7 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: reduced ? 0 : 4, pointerEvents: "none", transition: { duration: 0.12 } }}
-                        transition={{ duration: reduced ? 0.1 : 0.2, ease: settle }}
-                        onClick={() => {
-                          if (item.track) onPlay(queue, queue.findIndex(track => track.id === item.track?.id));
-                          else if (item.link || item.artistId) onCollection(item);
-                        }}>
-                        <span className="feed-cover">{renderArt(item)}
-                          <span className="feed-play" aria-hidden="true">
-                            {item.track ? <Play fill="currentColor" size={15} /> : item.artistId ? <ArrowUpRight size={16} /> : <ChevronRight size={18} />}
-                          </span>
-                        </span>
-                        <strong>{item.title}</strong>
-                        {item.subtitle && <small>{item.subtitle}</small>}
-                      </motion.button>)}
-                    </AnimatePresence>
-                  </div>
-                </div>;
-              })}
-            </FeedSource>;
-          })}
-        </AnimatePresence>
-      </div>
+      {status.preview && <p className="feed-note">Pistas de ejemplo para probar la interfaz.</p>}
+      {feed.loading && !feed.shelves.length ? <div className="feed-skeleton" role="status" aria-label="Cargando tu música">
+          <span className="skeleton feed-skeleton-title" />
+          <div className={"feed-grid is-" + cards}>
+            {[0, 1, 2, 3].map(index => <span className="feed-card" key={index} aria-hidden="true">
+              <span className="skeleton feed-skeleton-cover" />
+              <span className="skeleton feed-skeleton-line" />
+              <span className="skeleton feed-skeleton-line short" />
+            </span>)}
+          </div>
+        </div>
+        : feed.error ? <p className="feed-note" role="status">{feed.error}</p>
+        : !feed.shelves.length && !feed.loading ? <p className="feed-note">No hay música disponible en esta sección.</p> : null}
+      {feed.shelves.map((shelf, index) => {
+        const key = `${provider}-${index}`;
+        const more = expanded.includes(key);
+        const items = more || cards === "rail" ? shelf.items : shelf.items.slice(0, shown);
+        const queue = shelf.items.flatMap(item => item.track ? [item.track] : []);
+        return <div className="feed-shelf" key={key}>
+          <div className="feed-heading">
+            <h3>{shelf.title}</h3>
+            {cards !== "rail" && shelf.items.length > shown && <button className="text-button feed-more" aria-expanded={more}
+              onClick={() => setExpanded(current => more ? current.filter(id => id !== key) : [...current, key])}>
+              {more ? "Ver menos" : "Ver más"}
+            </button>}
+          </div>
+          <div className={"feed-grid is-" + cards}>
+            <AnimatePresence initial={false} mode="popLayout">
+              {items.map(item => <motion.button type="button" className="feed-card" key={item.id}
+                aria-label={item.track ? `Reproducir ${item.title}` : `Abrir ${item.title}`}
+                initial={{ opacity: 0, y: reduced ? 0 : 7 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: reduced ? 0 : 4, pointerEvents: "none", transition: { duration: 0.12 } }}
+                transition={{ duration: reduced ? 0.1 : 0.2, ease: settle }}
+                onClick={() => {
+                  if (item.track) onPlay(queue, queue.findIndex(track => track.id === item.track?.id));
+                  else if (item.link || item.artistId) onCollection(item);
+                }}>
+                <span className="feed-cover">{renderArt(item)}
+                  <span className="feed-play" aria-hidden="true">
+                    {item.track ? <Play fill="currentColor" size={15} /> : item.artistId ? <ArrowUpRight size={16} /> : <ChevronRight size={18} />}
+                  </span>
+                </span>
+                <strong>{item.title}</strong>
+                {item.subtitle && <small>{item.subtitle}</small>}
+              </motion.button>)}
+            </AnimatePresence>
+          </div>
+        </div>;
+      })}
     </section>
   );
 }
