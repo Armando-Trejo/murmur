@@ -19,6 +19,16 @@
   pointer-events: none;
   transition: opacity 180ms ease;
 }
+/* On the way down, what passes under the header fades out instead of crossing its buttons. */
+@media (max-width: 1179px), (max-height: 599px) {
+  .player-top[data-scrolled]:not([data-compact])::before {
+    inset: calc(-1 * env(safe-area-inset-top, 0px)) calc(50% - 50vw) -22px;
+    background: linear-gradient(#0d0c11 72%, transparent);
+    box-shadow: none;
+    clip-path: none;
+    opacity: 1;
+  }
+}
 .player-top[data-compact]::before { opacity: 1; }
 /* Over the queue, the header shows the song next to the close button. */
 .player-top[data-compact] > .player-dismiss-grip,

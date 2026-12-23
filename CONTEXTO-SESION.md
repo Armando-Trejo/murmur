@@ -10,7 +10,11 @@ Léelo primero si continúas MURMUR en otra PC u otra sesión. El detalle técni
 - No escribir contraseñas en formularios. Las sesiones de YouTube Music y Spotify las inicia él en el teléfono.
 - No inventar resultados: lo probado en el teléfono se dice como probado, y lo demás como no verificado.
 
-## Estado actual: 2.28.1 (code 54)
+## Estado actual: 2.28.2 (code 55)
+- **Reproductor:** al bajar, lo que pasa bajo la cabecera se desvanece y ya no se encima con sus botones (`src/v228.css`). Los avisos salen arriba mientras el reproductor está abierto, sin tapar los controles (`src/v225.css`).
+- **Video de presentación:** proyecto de Remotion en `video/` (carpeta local, fuera del repositorio).
+
+## Antes: 2.28.1 (code 54)
 - **Corrección urgente:** en la 2.28.0 el inicio tapaba Buscar, Biblioteca y Opciones, porque `display: flow-root` de `.home-provider-region` anulaba el atributo `hidden`. Ahora `[hidden]` siempre gana (`src/v228.css`), con prueba en `hiddenPages.test.ts`.
 - **Guía «Cómo usar lo nuevo»** (`Guide.tsx`): tarjeta única en Inicio (`murmur.guide`) y fila fija en Opciones → Tu MURMUR. Al añadir funciones, actualizar los pasos y `EDITION`.
 - **Opciones** lleva engrane y nombre en la barra; antes eran tres puntos sin texto.

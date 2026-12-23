@@ -69,7 +69,7 @@
 .jam-card .jam-wide + .jam-wide { margin-top: 10px; }
 .mini-jam { display: inline-block; margin-right: 6px; padding: 1px 5px; border-radius: 5px; font-size: 0.62rem; font-weight: 800; letter-spacing: 0.06em; line-height: 1.35; color: #000; background: var(--brand-accent); }
 /* In the JAM's player the notices show over the cover's edge: never over pause, the bar or the way out. */
-body:has(.expanded-player .jam-live):not(:has(.action-sheet)) .snackbar { top: calc(78px + env(safe-area-inset-top)); bottom: auto; }
+body:has(.expanded-player):not(:has(.action-sheet)) .snackbar { top: calc(78px + env(safe-area-inset-top)); bottom: auto; }
 .snackbar > span:not(.notice-icon), .jam-lead, .jam-card .jam-help { text-wrap: balance; }
 .expanded-player:has(.jam-live) .quality-line > .jam-where { font-family: inherit; font-size: 0.78rem; font-weight: 600; letter-spacing: 0; color: #e4e4e7; }
 .expanded-player:has(.jam-live) .player-dismiss-grip { margin-left: 44px; }
