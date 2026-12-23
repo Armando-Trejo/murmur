@@ -1,10 +1,7 @@
 /* 2.18 · «Opciones» (was Conexiones): the same cards, headings and controls as the rest of MURMUR. */
 
-/* Bottom bar: three named tabs and a compact ⋯ for everything else. */
-.bottom-nav { grid-template-columns: 1fr 1fr 1fr 0.72fr; }
-.bottom-nav .nav-label-ghost {
-  visibility: hidden; width: 0; overflow: hidden; white-space: nowrap;
-}
+/* Bottom bar: four named tabs, same room for each. */
+.bottom-nav { grid-template-columns: repeat(4, 1fr); }
 
 /* Every block is a card, with the section heading above it, like Inicio and Tu Biblioteca. */
 .page.options .appearance-settings {

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Reorder, useDragControls, useReducedMotion } from "framer-motion";
 import { Check, GripVertical } from "lucide-react";
 import { haptic } from "../core/haptics";
@@ -51,6 +52,9 @@ function Choice<T extends string>({ title, options, value, onChange }: { title: 
 export function HomeEditor({ onMixChange }: { onMixChange: () => void }) {
   const layout = useHomeLayout();
   const reduced = useReducedMotion();
+  // Coming from the guide the sheet is the same one: start at the top, not where the guide was left.
+  const top = useRef<HTMLDivElement>(null);
+  useEffect(() => { top.current?.closest(".action-sheet")?.scrollTo({ top: 0 }); }, []);
   const looks: [HomePreset | "own", string][] = [
     ...(Object.keys(HOME_PRESETS) as HomePreset[]).map((key): [HomePreset, string] => [key, HOME_PRESETS[key].name]),
     ...(layout.own ? [["own", "El tuyo"] as ["own", string]] : []),
@@ -64,8 +68,9 @@ export function HomeEditor({ onMixChange }: { onMixChange: () => void }) {
     setHomeLayout(withChange(layout, { order }));
   };
   return (
-    <div className="home-editor">
+    <div className="home-editor" ref={top}>
       <h2>Editar inicio</h2>
+      <p className="home-hint home-start">Empieza con un estilo y ajústalo abajo.</p>
       <div className="home-looks" role="group" aria-label="Estilo de Inicio">
         {looks.map(([key, name]) => (
           <button key={key} className="home-look" aria-pressed={layout.preset === key}
@@ -79,7 +84,7 @@ export function HomeEditor({ onMixChange }: { onMixChange: () => void }) {
         ))}
       </div>
       <h3>Qué se muestra y en qué orden</h3>
-      <p className="home-hint">Arrastra los puntos para ordenar. Se guarda solo.</p>
+      <p className="home-hint">Apaga lo que no quieras ver y arrastra los puntos de la izquierda para ordenar. Se guarda solo.</p>
       <Reorder.Group axis="y" values={layout.order} className="home-rows" layoutScroll={!reduced}
         onReorder={(order: HomeSection[]) => setHomeLayout(withChange(layout, { order }))}>
         {layout.order.map((id) => <Row key={id} id={id} layout={layout} onMove={(step) => move(id, step)} />)}

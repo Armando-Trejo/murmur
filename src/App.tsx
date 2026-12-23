@@ -8,6 +8,7 @@ import { motionMs, release, settle, settleCss, songStep } from "./core/motion";
 import { ProviderFeed, type Provider } from "./components/HomeFeed";
 import { HomeDial, HomeQuick, HomeTiles } from "./components/HomeSections";
 import { HomeEditor } from "./components/HomeEditor";
+import { Guide, GuideCard } from "./components/Guide";
 import { useHomeLayout, visibleSections, type HomeSection } from "./core/homeLayout";
 import { importCollectionLink, readCollectionLink, saveCollection } from "./core/CollectionImport";
 import { MusicDirectory } from "./components/MusicDirectory";
@@ -180,7 +181,7 @@ import {
   saveRecentSearches,
 } from "./core/recentSearches";
 import { APP_VERSION } from "./config";
-import { BarChart3, LayoutGrid, Clock3, History, MoreHorizontal, Vibrate } from "lucide-react";
+import { BarChart3, LayoutGrid, Clock3, History, Lightbulb, Settings, Vibrate } from "lucide-react";
 import {
   LibraryResults,
   LibrarySearchBox,
@@ -236,8 +237,8 @@ const tabs = [
   { id: "home", label: "Inicio", icon: Home },
   { id: "search", label: "Buscar", icon: Search },
   { id: "library", label: "Tu Biblioteca", icon: Library },
-  // Everything else lives here: accounts, sound, voice. Only the ⋯ icon in the bar.
-  { id: "connections", label: "Opciones", icon: MoreHorizontal, iconOnly: true },
+  // Everything else lives here: accounts, sound, voice. A gear with its name, like the others.
+  { id: "connections", label: "Opciones", icon: Settings },
 ];
 const mixNames = {
   daily: "Daily Hybrid Mix",
@@ -380,6 +381,7 @@ export default function App() {
   const jamStart = nav.route.sheet?.kind === "jam-start";
   const jamSheet = nav.route.sheet?.kind === "jam" || jamStart;
   const homeSheet = nav.route.sheet?.kind === "home";
+  const guideSheet = nav.route.sheet?.kind === "guide";
   /** A JAM's link opened from outside: it is used once, while its sheet is open. */
   const [jamInvitation, setJamInvitation] = useState<JamLink>();
   useEffect(() => { if (!jamSheet) setJamInvitation(undefined); }, [jamSheet]);
@@ -465,7 +467,7 @@ export default function App() {
   const sheetDrag = useDragControls();
   /** The open sheet was thrown down by the finger (its exit keeps going down instead of a short drop). */
   const sheetThrown = useRef(false);
-  const sheetOpen = !!(actionTrack || playlistPicker || newPlaylist || shared || sleepSheet || shareTarget || jamSheet || homeSheet);
+  const sheetOpen = !!(actionTrack || playlistPicker || newPlaylist || shared || sleepSheet || shareTarget || jamSheet || homeSheet || guideSheet);
   useEffect(() => {
     if (sheetOpen) sheetThrown.current = false;
   }, [sheetOpen]);
@@ -1238,13 +1240,7 @@ export default function App() {
     };
   }, [expanded, lyricKey, lyricsRetry]);
   const modalOpen = !!(
-    actionTrack ||
-    playlistPicker ||
-    newPlaylist ||
-    shared ||
-    sleepSheet ||
-    shareTarget ||
-    jamSheet ||
+    sheetOpen ||
     expanded
   );
   useEffect(() => {
@@ -1297,7 +1293,7 @@ export default function App() {
       document.removeEventListener("keydown", handler);
       before?.focus();
     };
-  }, [modalOpen, expanded, actionTrack, playlistPicker, newPlaylist, shared, sleepSheet, shareTarget, jamSheet, lyricsOpen]);
+  }, [modalOpen, expanded, actionTrack, playlistPicker, newPlaylist, shared, sleepSheet, shareTarget, jamSheet, homeSheet, guideSheet, lyricsOpen]);
 
   async function exportData() {
     const content = await exportBackup();
@@ -1984,6 +1980,7 @@ export default function App() {
         )}
         <div className="view-content" ref={viewRef}>
         <div hidden={tab !== "home"} className="home-provider-region">
+          {tab === "home" && <GuideCard onOpen={() => nav.sheet("guide")} />}
           {homeSections.map((id) => <Fragment key={id}>{homeSection(id)}</Fragment>)}
           {tab === "home" && (homeSections.length ? (
             <button className="home-edit" onClick={() => nav.sheet("home")}><LayoutGrid size={18} aria-hidden="true" />Editar inicio</button>
@@ -2725,6 +2722,14 @@ export default function App() {
                 </div>
                 <ChevronRight size={18} />
               </button>
+              <button className="setting-label setting-button" onClick={() => nav.sheet("guide")}>
+                <Lightbulb size={21} />
+                <div>
+                  <strong>Cómo usar lo nuevo</strong>
+                  <p>Tu inicio, la letra, la cola y el visualizador</p>
+                </div>
+                <ChevronRight size={18} />
+              </button>
             </div>
             <UpdateCard notify={notify} />
             <Fold className="advanced-fold" icon={<ShieldCheck size={21} />} title="Avanzado" hint="Modelo sin conexión, diagnóstico y respaldo">
@@ -2916,8 +2921,6 @@ export default function App() {
               key={t.id}
               className={tab === t.id ? "selected" : ""}
               aria-current={tab === t.id ? "page" : undefined}
-              aria-label={"iconOnly" in t && t.iconOnly ? t.label : undefined}
-              data-icon-only={"iconOnly" in t && t.iconOnly ? "" : undefined}
               onClick={() => {
                 setTab(t.id);
               }}
@@ -2929,8 +2932,7 @@ export default function App() {
                       transition={{ type: "spring", stiffness: 580, damping: 43, mass: 0.75 }} />)}
                 <t.icon size={22} />
               </span>
-              {/* The ⋯ tab keeps the label's room (hidden) so its icon lines up with the others. */}
-              <span className={"iconOnly" in t && t.iconOnly ? "nav-label-ghost" : undefined}>{t.label}</span>
+              <span>{t.label}</span>
             </button>
           ))}
         </nav>
@@ -3359,6 +3361,8 @@ export default function App() {
                         ? "JAM"
                         : homeSheet
                           ? "Editar inicio"
+                          : guideSheet
+                            ? "Cómo usar lo nuevo"
                     : "Acciones de canción"
               }
               className="action-sheet"
@@ -3425,6 +3429,12 @@ export default function App() {
                   onEntered={nav.enterPlayer} onAdd={() => setTab("search")} onLeave={() => { nav.close("sheet"); exitJam(); }} />
               ) : homeSheet ? (
                 <HomeEditor onMixChange={() => void clearMomentMixCache().then(refreshMoment)} />
+              ) : guideSheet ? (
+                <Guide onEditHome={() => {
+                  // The guide gives its place to Inicio, so «atrás» never lands on it from another tab.
+                  if (tab !== "home") nav.push({ view: "home" }, true);
+                  nav.sheet("home");
+                }} />
               ) : sleepSheet ? (
                 <>
                   <h2>Temporizador de sueño</h2>

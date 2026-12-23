@@ -10,7 +10,13 @@ Léelo primero si continúas MURMUR en otra PC u otra sesión. El detalle técni
 - No escribir contraseñas en formularios. Las sesiones de YouTube Music y Spotify las inicia él en el teléfono.
 - No inventar resultados: lo probado en el teléfono se dice como probado, y lo demás como no verificado.
 
-## Estado actual: 2.28.0 (code 53)
+## Estado actual: 2.28.1 (code 54)
+- **Corrección urgente:** en la 2.28.0 el inicio tapaba Buscar, Biblioteca y Opciones, porque `display: flow-root` de `.home-provider-region` anulaba el atributo `hidden`. Ahora `[hidden]` siempre gana (`src/v228.css`), con prueba en `hiddenPages.test.ts`.
+- **Guía «Cómo usar lo nuevo»** (`Guide.tsx`): tarjeta única en Inicio (`murmur.guide`) y fila fija en Opciones → Tu MURMUR. Al añadir funciones, actualizar los pasos y `EDITION`.
+- **Opciones** lleva engrane y nombre en la barra; antes eran tres puntos sin texto.
+- Antes de publicar, recorrer todas las pestañas en la versión compilada y comprobar qué se ve en cada una, no solo la pantalla que cambió.
+
+## Antes: 2.28.0 (code 53)
 - **Inicio editable** (`src/core/homeLayout.ts`, `src/core/homePicks.ts`, `src/components/HomeSections.tsx`, `src/components/HomeEditor.tsx`): diez secciones que se ordenan y se ocultan, cuatro estilos listos («MURMUR», «Como YouTube Music», «Como Spotify», «Esencial») y «El tuyo». Se guarda en `murmur.homeLayout` y entra al respaldo. Una sección nueva en una versión futura llega oculta para no mover el Inicio de nadie. Se abre con el icono de cuadros de la barra, al final de Inicio y en Opciones.
 - **`HomeFeed.tsx` ahora es `ProviderFeed`**, uno por proveedor. Al pedir una carátula `medium` se usa el cuadro de 720p de YouTube y, si no existe, el de siempre.
 - **Reproductor** (`PlayerLyrics.tsx`, `PlayerTop.tsx`, `src/v228.css`): la letra y la cola siguen debajo al deslizar. La vista previa de la letra avanza sola, pero no recibe el deslizamiento: el dedo siempre mueve la página y llega a la cola. La letra completa se abre tocándola.
