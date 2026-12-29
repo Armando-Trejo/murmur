@@ -36,6 +36,8 @@ export function MadeForYou({
 }) {
   const reduced = useReducedMotion();
   const [busy, setBusy] = useState(false);
+  // Without accounts or plays there is nothing to mix yet: that is told, it is not loading.
+  const [tried, setTried] = useState(false);
   const playlists = useLiveQuery(
     async () => (await db.playlists.toArray()).filter((p) => p.id.startsWith(AUTO_PREFIX) && p.trackIds.length),
     [],
@@ -52,7 +54,7 @@ export function MadeForYou({
 
   useEffect(() => {
     if (!enabled) return;
-    const tick = () => void refreshAutoMixes(false).catch(() => {});
+    const tick = () => void refreshAutoMixes(false).catch(() => {}).finally(() => setTried(true));
     tick();
     const timer = setInterval(tick, 30 * 60_000);
     return () => clearInterval(timer);
@@ -83,7 +85,9 @@ export function MadeForYou({
       </div>
       <div className="blend-row">
         {!ordered.length
-          ? [0, 1, 2].map((i) => <div className="blend-card is-skeleton" key={i}><span className="blend-art skeleton" /><span className="skeleton album-line" /></div>)
+          ? tried && !busy
+            ? <p className="made-empty">Conecta tus cuentas o escucha algunas canciones y aquí aparecerán tus mezclas.</p>
+            : [0, 1, 2].map((i) => <div className="blend-card is-skeleton" key={i}><span className="blend-art skeleton" /><span className="skeleton album-line" /></div>)
           : ordered.map((playlist, index) => {
               const art = covers[playlist.id] ?? [];
               const discovery = playlist.id === DAILY_ID || playlist.id === WEEKLY_ID;

@@ -131,7 +131,7 @@ export function ProviderFeed({ provider, cards, active, status, invite, onPlay, 
     <section className="home-block home-invite" aria-label="Conectar tu música">
       <h2>Trae tu música</h2>
       <p className="feed-note">Conecta YouTube Music o Spotify y aquí verás lo que te recomiendan.</p>
-      <button className="button" onClick={onConnect}>Conectar</button>
+      <button className="button primary" onClick={onConnect}>Conectar</button>
     </section>
   ) : null;
   const shown = cards === "medium" ? 6 : 4;

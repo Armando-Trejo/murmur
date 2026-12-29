@@ -10,7 +10,17 @@ Léelo primero si continúas MURMUR en otra PC u otra sesión. El detalle técni
 - No escribir contraseñas en formularios. Las sesiones de YouTube Music y Spotify las inicia él en el teléfono.
 - No inventar resultados: lo probado en el teléfono se dice como probado, y lo demás como no verificado.
 
-## Estado actual: 2.29.0 (code 56)
+## Estado actual: 2.29.1 (code 57)
+- **Aviso al entrar** (`src/core/entryNews.ts`, `src/components/News.tsx`, hoja `news`): al abrir MURMUR o volver a ella se dice una sola cosa por visita. Primero, si hay una versión más nueva, con lo que trae y «Actualizar ahora»; si no, lo que trae la versión instalada, una vez por edición. En un teléfono nuevo sale al terminar la bienvenida.
+  - **Cuándo espera:** con otra hoja, el reproductor, la búsqueda, la voz, el modo auto o la bienvenida abiertos. Un enlace de JAM va primero.
+  - **Versión nueva** (`updates.ts`): se pregunta a GitHub en cada entrada, como máximo cada 15 min, y solo cuenta si contestó. Lo encontrado se guarda (`murmur.updateKnown`), así que la siguiente entrada lo sabe sin red. «Ahora no» lo deja para el día siguiente (`murmur.updateOffered`) y queda una tarjeta en Inicio y en Opciones hasta instalarla.
+  - **Los puntos de la hoja salen de las notas del release:** el texto en negritas de cada viñeta, los primeros cuatro. Hay que escribir las notas con ese formato y lo más importante arriba.
+  - **En cada versión con algo nuevo:** cambiar `EDITION` en `Guide.tsx` y poner `brief` solo a los pasos nuevos (tres como máximo).
+  - La 2.29.0 y las anteriores conservan su aviso viejo: 25 s después de abrir y una revisión cada 12 h. No se puede cambiar a distancia.
+  - Una hoja que sale sola (novedades, enlace de JAM) recibe el foco ella misma, no su primer botón: si no, Android pinta un anillo en la «X».
+- **«Hecho para ti» sin cuentas:** cuando ya se intentó y no hay con qué mezclar, lo dice; antes se quedaba con los cuadros de carga.
+
+## Antes: 2.29.0 (code 56)
 - **La canción que ya empezó se baja completa** (`WholeSongLoadControl.kt`, `MediaCache.complete`): en Wi‑Fi, desde el primer momento; en datos móviles, la actual a los 5 s y la siguiente al minuto o a la mitad. El tope es la memoria del teléfono (12, 16 o 28 MB por canción), así que una mezcla de más de unos 13 a 25 minutos no cabe entera. Con datos móviles, lo que dura más de 10 minutos se baja de 5 en 5 minutos (`sparing`), para que abrirlo un momento no cueste más que una canción. Antes solo se cargaban de 45 a 90 s y al irse la señal quedaba en silencio.
 - **Seguir sin señal** (sección «Music without signal» de `HybridMediaService.kt`, `OfflineReserve.kt`, `src/core/reserve.ts`): cuando lo siguiente no está en el teléfono y no hay red, o la red existe pero no trae datos, el servicio pone la música guardada que más se escucha. La canción cortada antes de la mitad vuelve después; al regresar la señal, la cola sigue donde iba.
   - **Quién decide:** los cambios automáticos, la notificación, el auto y los audífonos los resuelve el servicio y avisa con `onQueueCovered` (quitar `remove` antes de insertar `add`); lo que la persona elige en pantalla sin red lo resuelve la web con `Audio.pickKept`. En una JAM ajena está en pausa (`hold`).
@@ -43,7 +53,7 @@ Léelo primero si continúas MURMUR en otra PC u otra sesión. El detalle técni
 
 ## Antes: 2.28.1 (code 54)
 - **Corrección urgente:** en la 2.28.0 el inicio tapaba Buscar, Biblioteca y Opciones, porque `display: flow-root` de `.home-provider-region` anulaba el atributo `hidden`. Ahora `[hidden]` siempre gana (`src/v228.css`), con prueba en `hiddenPages.test.ts`.
-- **Guía «Cómo usar lo nuevo»** (`Guide.tsx`): tarjeta única en Inicio (`murmur.guide`) y fila fija en Opciones → Tu MURMUR. Al añadir funciones, actualizar los pasos y `EDITION`.
+- **Guía «Cómo usar lo nuevo»** (`Guide.tsx`): fila fija en Opciones → Tu MURMUR. La tarjeta de Inicio (`murmur.guide`) se quitó en la 2.29.1: lo nuevo sale solo al entrar.
 - **Opciones** lleva engrane y nombre en la barra; antes eran tres puntos sin texto.
 - Antes de publicar, recorrer todas las pestañas en la versión compilada y comprobar qué se ve en cada una, no solo la pantalla que cambió.
 

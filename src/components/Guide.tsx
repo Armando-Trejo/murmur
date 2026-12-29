@@ -1,17 +1,19 @@
-import { useState } from "react";
-import { ChevronRight, Clapperboard, ListMusic, LayoutGrid, Link as LinkIcon, Lock, WifiOff, X } from "lucide-react";
+import { Clapperboard, DownloadCloud, ListMusic, LayoutGrid, Link as LinkIcon, Lock, WifiOff } from "lucide-react";
 import { haptic } from "../core/haptics";
 
-const SEEN = "murmur.guide";
-const EDITION = "2.29";
-const STEPS = [
-  { icon: WifiOff, title: "Tu música no se detiene sin señal", how: ["La canción que suena se guarda completa al empezar, así que termina aunque se vaya la conexión.", "Después sigue lo que más escuchas y ya está en el teléfono. Las canciones que seguían vuelven cuando regresa la señal.", "Para apagarlo: Opciones, «Sin conexión», «Seguir sin señal»."] },
-  { icon: Clapperboard, title: "Video de fondo en el reproductor", how: ["Abre la canción: a los pocos segundos, un fragmento de su video se repite sin sonido en lugar de la portada. Si no tiene video, o el teléfono ahorra batería, se queda la portada.", "Con datos móviles suele gastar menos de 1\u00a0MB por canción nueva.", "Cámbialo en Opciones, en «Video de fondo»: siempre, solo con Wi-Fi o nunca."] },
-  { icon: LayoutGrid, title: "Edita tu inicio", how: ["Toca el icono de cuadros, arriba en Inicio.", "Elige un estilo listo, o apaga lo que no quieras ver y arrastra para ordenar."] },
+/** Told once to everyone on entering. Change it with every version that brings something, and give a `brief` to what is new. */
+export const EDITION = "2.29.1";
+const STEPS: { icon: typeof Clapperboard; title: string; brief?: string; how: string[]; home?: true }[] = [
+  { icon: WifiOff, title: "Tu música no se detiene sin señal", brief: "La canción termina aunque se vaya la conexión, y después sigue lo que más escuchas.", how: ["La canción termina y después sigue lo que más escuchas, ya guardado en el teléfono.", "Tu cola vuelve con la señal. Para apagar esta función: Opciones, «Seguir sin señal»."] },
+  { icon: Clapperboard, title: "Video de fondo en el reproductor", brief: "Abre la canción y verás un fragmento de su video en lugar de la portada.", how: ["Abre la canción: a los pocos segundos verás su video, sin sonido. Si no tiene, se queda la portada.", "Suele gastar menos de 1\u00a0MB por canción. En Opciones eliges siempre, solo con Wi-Fi o nunca."] },
+  { icon: DownloadCloud, title: "Te avisamos de cada versión nueva", brief: "Al abrir MURMUR verás qué trae y la instalas desde ahí.", how: ["Toca «Actualizar ahora» y confirma en la ventana de Android.", "Si la dejas para después, te espera en Inicio y en Opciones."] },
+  { icon: LayoutGrid, title: "Edita tu inicio", how: ["Toca el icono de cuadros, arriba en Inicio.", "Elige un estilo listo, o apaga lo que no quieras ver y arrastra para ordenar."], home: true },
   { icon: ListMusic, title: "Letra y cola, al deslizar", how: ["Abre la canción y desliza hacia arriba: primero la letra y luego la cola.", "Toca la letra para verla en grande."] },
   { icon: Lock, title: "Visualizador al bloquear", how: ["Con música sonando, bloquea el teléfono y enciende la pantalla."] },
   { icon: LinkIcon, title: "Escuchen juntos en una JAM", how: ["Comparte el enlace. A quien tenga MURMUR se le abre en su propio reproductor."] },
 ];
+/** What the installed version brings, for whoever enters it for the first time. */
+export const FRESH = STEPS.filter((step) => step.brief);
 
 /** How to use what is new, in the person's words: where to touch and what happens. */
 export function Guide({ onEditHome }: { onEditHome: () => void }) {
@@ -19,39 +21,17 @@ export function Guide({ onEditHome }: { onEditHome: () => void }) {
     <div className="guide">
       <h2>Cómo usar lo nuevo</h2>
       <ul>
-        {STEPS.map(({ icon: Icon, title, how }) => (
+        {STEPS.map(({ icon: Icon, title, how, home }) => (
           <li key={title}>
             <span className="guide-icon" aria-hidden="true"><Icon size={21} /></span>
             <div>
               <h3>{title}</h3>
               {how.map((line) => <p key={line}>{line}</p>)}
+              {home && <button className="text-button" onClick={() => { haptic(); onEditHome(); }}>Editar mi inicio</button>}
             </div>
           </li>
         ))}
       </ul>
-      <button className="button primary full" onClick={() => { haptic(); onEditHome(); }}><LayoutGrid size={18} />Editar mi inicio</button>
     </div>
-  );
-}
-
-const seen = () => { try { return localStorage.getItem(SEEN) === EDITION; } catch { return true; } };
-
-/** One card on Inicio until it is opened or closed; afterwards the guide stays in Opciones. */
-export function GuideCard({ onOpen }: { onOpen: () => void }) {
-  const [hidden, setHidden] = useState(seen);
-  if (hidden) return null;
-  const done = () => {
-    try { localStorage.setItem(SEEN, EDITION); } catch { /* Without storage it only hides for now. */ }
-    setHidden(true);
-  };
-  return (
-    <section className="guide-card" aria-label="Novedades">
-      <button className="guide-open" onClick={() => { haptic(); done(); onOpen(); }}>
-        <span className="guide-icon" aria-hidden="true"><Clapperboard size={21} /></span>
-        <span><b>Video de fondo y música sin señal</b><small>Nuevo en esta versión: mira cómo funcionan</small></span>
-        <ChevronRight size={18} aria-hidden="true" />
-      </button>
-      <button className="icon-button" aria-label="Cerrar novedades" onClick={done}><X size={18} /></button>
-    </section>
   );
 }

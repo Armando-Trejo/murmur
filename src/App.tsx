@@ -8,7 +8,8 @@ import { motionMs, release, settle, settleCss, songStep } from "./core/motion";
 import { ProviderFeed, type Provider } from "./components/HomeFeed";
 import { HomeDial, HomeQuick, HomeTiles } from "./components/HomeSections";
 import { HomeEditor } from "./components/HomeEditor";
-import { Guide, GuideCard } from "./components/Guide";
+import { EDITION, Guide } from "./components/Guide";
+import { News, UpdateNotice } from "./components/News";
 import { useHomeLayout, visibleSections, type HomeSection } from "./core/homeLayout";
 import { importCollectionLink, readCollectionLink, saveCollection } from "./core/CollectionImport";
 import { MusicDirectory } from "./components/MusicDirectory";
@@ -165,12 +166,12 @@ import { MomentMix } from "./components/MomentMix";
 import { VoiceChoices } from "./components/VoiceChoices";
 import { clearMomentMixCache, type MomentMixResult } from "./core/momentMix";
 import { heardLabel, spokenReply } from "./core/voiceReplies";
-import { checkForUpdate, dismissUpdate } from "./core/updates";
+import { useEntryNews, type News as NewsKind } from "./core/entryNews";
 import { chooseSpotifyRoute } from "./core/spotifyBridge";
 import { syncLike } from "./core/platforms";
 import { favouriteArtists, getTaste } from "./core/taste";
 import { guestModeOn } from "./core/tasteGuard";
-import { UpdateCard, installRelease } from "./components/UpdateCard";
+import { UpdateCard } from "./components/UpdateCard";
 import { GuestModeSetting } from "./components/GuestModeSetting";
 import { PullToRefresh } from "./components/PullToRefresh";
 import { syncAutoLibrary, type AutoTrack } from "./core/autoLibrary";
@@ -388,6 +389,8 @@ export default function App() {
   const jamSheet = nav.route.sheet?.kind === "jam" || jamStart;
   const homeSheet = nav.route.sheet?.kind === "home";
   const guideSheet = nav.route.sheet?.kind === "guide";
+  const newsSheet = nav.route.sheet?.kind === "news";
+  const [news, setNews] = useState<NewsKind>("edition");
   /** A JAM's link opened from outside: it is used once, while its sheet is open. */
   const [jamInvitation, setJamInvitation] = useState<JamLink>();
   useEffect(() => { if (!jamSheet) setJamInvitation(undefined); }, [jamSheet]);
@@ -475,7 +478,7 @@ export default function App() {
   const sheetDrag = useDragControls();
   /** The open sheet was thrown down by the finger (its exit keeps going down instead of a short drop). */
   const sheetThrown = useRef(false);
-  const sheetOpen = !!(actionTrack || playlistPicker || newPlaylist || shared || sleepSheet || shareTarget || jamSheet || homeSheet || guideSheet);
+  const sheetOpen = !!(actionTrack || playlistPicker || newPlaylist || shared || sleepSheet || shareTarget || jamSheet || homeSheet || guideSheet || newsSheet);
   useEffect(() => {
     if (sheetOpen) sheetThrown.current = false;
   }, [sheetOpen]);
@@ -950,24 +953,6 @@ export default function App() {
     window.addEventListener("murmur:sleep", onSleep);
     return () => window.removeEventListener("murmur:sleep", onSleep);
   }, []);
-  // A newer MURMUR on GitHub: offered once per version, a while after opening (never on the first screen).
-  useEffect(() => {
-    if (!isNative) return;
-    const t = setTimeout(() => void checkForUpdate().then((release) => {
-      if (!release) return;
-      notify(`Hay una versión nueva de MURMUR (${release.version}).`, "info", {
-        label: "Actualizar",
-        run: () => {
-          dismissUpdate(release.version);
-          notify("Descargando la actualización de GitHub…");
-          void installRelease(release)
-            .then(() => notify("Toca Instalar en la ventana de Android. Tu biblioteca y tus cuentas se conservan.", "success"))
-            .catch((e) => notify((e as Error).message, "error"));
-        },
-      });
-    }), 25000);
-    return () => clearTimeout(t);
-  }, []);
   const [momentBusy, setMomentBusy] = useState(false);
   /** The personal mix (your songs at this hour + close discoveries), built ahead so the tap is instant. */
   const playMomentMix = (tracks: QueueItem[], mix: MomentMixResult) =>
@@ -1289,15 +1274,14 @@ export default function App() {
       if (event.key === "Tab") {
         const dialogs =
           document.querySelectorAll<HTMLElement>('[role="dialog"]');
-        const nodes = dialogs
-          .item(dialogs.length - 1)
-          ?.querySelectorAll<HTMLElement>(
+        const dialog = dialogs.item(dialogs.length - 1);
+        const nodes = dialog?.querySelectorAll<HTMLElement>(
             'button:not(:disabled),input,select,[tabindex="0"]',
           );
         if (!nodes?.length) return;
         const first = nodes[0],
           last = nodes[nodes.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
+        if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
           event.preventDefault();
           last.focus();
         } else if (!event.shiftKey && document.activeElement === last) {
@@ -1311,7 +1295,9 @@ export default function App() {
       () => {
         const sheet = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).at(-1);
         // A field the sheet opened with (or the person already touched) keeps the keyboard.
-        if (!sheet?.contains(document.activeElement)) sheet?.querySelector<HTMLElement>("button,input")?.focus();
+        if (sheet?.contains(document.activeElement)) return;
+        // A sheet can come without a touch (the news, a JAM link): focusing its first button would light a ring around the X.
+        (sheet?.hasAttribute("tabindex") ? sheet : sheet?.querySelector<HTMLElement>("button,input"))?.focus();
       },
       100,
     );
@@ -1320,7 +1306,7 @@ export default function App() {
       document.removeEventListener("keydown", handler);
       before?.focus();
     };
-  }, [modalOpen, expanded, actionTrack, playlistPicker, newPlaylist, shared, sleepSheet, shareTarget, jamSheet, homeSheet, guideSheet, lyricsOpen]);
+  }, [modalOpen, expanded, actionTrack, playlistPicker, newPlaylist, shared, sleepSheet, shareTarget, jamSheet, homeSheet, guideSheet, newsSheet, lyricsOpen]);
 
   async function exportData() {
     const content = await exportBackup();
@@ -1437,6 +1423,9 @@ export default function App() {
     async () => coverTarget ? (coverTarget.kind === "playlist" ? db.playlists.get(coverTarget.id) : db.tracks.get(coverTarget.id)) : undefined,
     [coverTarget?.kind, coverTarget?.id],
   );
+  const showNews = (kind: NewsKind) => { setNews(kind); nav.sheet("news"); };
+  // A newer version, or what this one brings, as soon as the person enters (new or not).
+  useEntryNews(EDITION, !(welcome || modalOpen || editor || coverTarget || importOpen || state.carMode || wakeListening || voiceThinking || tab === "search"), showNews);
   const saveCover = async (change: CustomArtwork) => {
     if (!coverTarget) return;
     // On an album it reaches every one of its songs; the queue follows (onSongsChanged).
@@ -2007,7 +1996,7 @@ export default function App() {
         )}
         <div className="view-content" ref={viewRef}>
         <div hidden={tab !== "home"} className="home-provider-region">
-          {tab === "home" && <GuideCard onOpen={() => nav.sheet("guide")} />}
+          {tab === "home" && <UpdateNotice onOpen={() => showNews("update")} />}
           {homeSections.map((id) => <Fragment key={id}>{homeSection(id)}</Fragment>)}
           {tab === "home" && (homeSections.length ? (
             <button className="home-edit" onClick={() => nav.sheet("home")}><LayoutGrid size={18} aria-hidden="true" />Editar inicio</button>
@@ -3399,9 +3388,12 @@ export default function App() {
                           ? "Editar inicio"
                           : guideSheet
                             ? "Cómo usar lo nuevo"
+                            : newsSheet
+                              ? "Novedades de MURMUR"
                     : "Acciones de canción"
               }
               className="action-sheet"
+              tabIndex={-1}
               drag={reduced ? false : "y"}
               dragControls={sheetDrag}
               dragListener={false}
@@ -3471,6 +3463,9 @@ export default function App() {
                   if (tab !== "home") nav.push({ view: "home" }, true);
                   nav.sheet("home");
                 }} />
+              ) : newsSheet ? (
+                <News kind={news} notify={notify} onClose={() => nav.close("sheet")}
+                  onGuide={() => nav.push({ ...nav.route, sheet: { kind: "guide" } }, true)} />
               ) : sleepSheet ? (
                 <>
                   <h2>Temporizador de sueño</h2>

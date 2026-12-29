@@ -2,57 +2,23 @@ import { useEffect, useState } from "react";
 import { ArrowUpRight, DownloadCloud, RefreshCw } from "lucide-react";
 import { Audio, isNative } from "../native";
 import { APP_VERSION } from "../config";
-import { RELEASES_PAGE, checkForUpdate, type Release } from "../core/updates";
+import { RELEASES_PAGE, checkForUpdate, installRelease, useUpdate } from "../core/updates";
 
 type Notify = (message: string, kind?: "info" | "success" | "error") => void;
 
-/**
- * Downloads the release APK from GitHub and opens Android's installer. Shared by the update card in
- * Opciones and the "Hay una versión nueva" notice.
- */
-export async function installRelease(release: Release, onProgress?: (percent: number) => void) {
-  const handle = await Audio.addListener("onUpdateProgress", (e) => onProgress?.(Number(e.percent) || 0));
-  try {
-    await Audio.installUpdate({ url: release.url });
-  } catch (error) {
-    const code = (error as { code?: string }).code;
-    // Signed with another key, or a download Android refused: the release page still works.
-    if (code === "UPDATE_SIGNATURE" || !/\.apk$/i.test(release.url)) {
-      await Audio.openUpdate({ url: release.page }).catch(() => {});
-    }
-    throw error;
-  } finally {
-    void handle.remove();
-  }
-}
-
 /** "MURMUR al día": current version, check now, download and install from GitHub, see what's new. */
 export function UpdateCard({ notify }: { notify: Notify }) {
-  const [release, setRelease] = useState<Release>();
-  const [state, setState] = useState<"idle" | "checking" | "latest" | "downloading">("idle");
-  const [percent, setPercent] = useState(0);
+  const { release, percent, ready } = useUpdate();
+  const [state, setState] = useState<"idle" | "checking" | "latest">("idle");
   const check = async (quiet = false) => {
     setState("checking");
     const found = await checkForUpdate(Date.now(), true);
-    setRelease(found);
-    setState(found ? "idle" : "latest");
-    if (!quiet && !found) notify(`Tienes la versión más reciente (${APP_VERSION}).`, "success");
+    setState(found === null ? "latest" : "idle");
+    if (quiet || found) return;
+    if (found === null) notify(`Tienes la versión más reciente (${APP_VERSION}).`, "success");
+    else notify("No se pudo revisar si hay una versión nueva. Inténtalo con conexión.", "error");
   };
   useEffect(() => { if (isNative) void check(true); }, []);
-  const install = async () => {
-    if (!release) return;
-    if (!isNative) { notify("Instala actualizaciones desde la app Android."); return; }
-    setState("downloading");
-    setPercent(0);
-    try {
-      await installRelease(release, setPercent);
-      notify("Toca Instalar en la ventana de Android. Tu biblioteca y tus cuentas se conservan.", "success");
-    } catch (error) {
-      notify((error as Error).message || "No se pudo descargar la actualización.", "error");
-    } finally {
-      setState("idle");
-    }
-  };
   return (
     <section className="update-card" aria-labelledby="update-title">
       <div className="update-head">
@@ -63,21 +29,21 @@ export function UpdateCard({ notify }: { notify: Notify }) {
             {state === "checking"
               ? "Buscando en GitHub…"
               : release
-                ? `Tienes la ${APP_VERSION}. Se descarga de GitHub y se instala encima, sin perder nada.`
+                ? `Tienes la ${APP_VERSION}. Tu biblioteca y tus cuentas se quedan como están.`
                 : `Versión ${APP_VERSION}${state === "latest" ? " · es la más reciente" : ""}`}
           </p>
         </div>
       </div>
-      {state === "downloading" && (
+      {percent !== undefined && (
         <div className="update-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
           <span style={{ width: `${Math.max(4, percent)}%` }} />
         </div>
       )}
       <div className="update-actions">
         {release ? (
-          <button className="button primary" disabled={state === "downloading"} onClick={() => void install()}>
+          <button className="button primary" disabled={percent !== undefined} onClick={() => void installRelease(release, notify)}>
             <DownloadCloud size={18} />
-            {state === "downloading" ? `Descargando ${percent} %` : "Descargar e instalar"}
+            {percent !== undefined ? `Descargando ${percent} %` : ready === release.url ? "Instalar" : "Descargar e instalar"}
           </button>
         ) : (
           <button className="button secondary" disabled={state === "checking"} onClick={() => void check()}>
