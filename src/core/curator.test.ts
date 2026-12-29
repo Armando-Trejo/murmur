@@ -89,6 +89,14 @@ describe("cola", () => {
     const auto = song("Auto", "Otro", { continuation: true, smart: true, queueId: "2" });
     expect(anchorOf([{ ...seed, queueId: "1" }, auto], auto)?.title).toBe("Don");
   });
+  it("a song that covers a lost signal is nobody's choice", () => {
+    const kept = song("Guardada", "Otro", { reserve: true, queueId: "kept-1" });
+    const before = { ...seed, queueId: "1" }, after = song("Elegida", "Zoe", { queueId: "2" });
+    expect(anchorOf([before, kept, after], kept)?.title).toBe("Don");
+    // Chosen without signal, with nothing before it: it waits right after the kept one.
+    expect(anchorOf([kept, after], kept)?.title).toBe("Elegida");
+    expect(anchorOf([kept], kept)?.title).toBe("Guardada");
+  });
   it("what MURMUR put on is not a habit", () => {
     const b = song("B", "Zoe"), lib = new Map([[seed.id, seed], [b.id, b]]);
     const entry = (trackId: string, at: number, by?: "murmur") => ({ trackId, at, seconds: 100, skipped: false, by });

@@ -2,7 +2,7 @@ import { homeLayout } from "./homeLayout";
 import { Voice, isNative } from "../native";
 import { tasteHistory } from "./tasteGuard";
 import { db } from "./db";
-import { normalize } from "./FanUploadParser";
+import { normalize, unknownArtist } from "./FanUploadParser";
 import { creditedArtists } from "../components/ArtistProfile";
 import { songKey } from "./blendMixes";
 import { pickDiscoveries, tasteProfile } from "./autoMixes";
@@ -195,11 +195,11 @@ export function recentKeys(history: HistoryEntry[], byId: Map<string, QueueItem>
   return keys;
 }
 
-/** The artists that weigh most among these songs, as you see them written. */
+/** The artists that weigh most among these songs, as you see them written; a song without a known one names nobody. */
 export function topArtists(songs: ScoredSong[], count = 3) {
   const totals = new Map<string, { name: string; score: number; best: number }>();
   for (const song of songs) {
-    if (song.score <= 0) continue;
+    if (song.score <= 0 || unknownArtist.test(song.track.artist.trim())) continue;
     const key = artistKey(song.track.artist);
     if (!key) continue;
     const entry = totals.get(key) ?? { name: lead(song.track.artist), score: 0, best: -Infinity };

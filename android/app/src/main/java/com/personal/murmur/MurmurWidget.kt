@@ -26,7 +26,6 @@ import androidx.core.graphics.createBitmap
 import androidx.media3.common.Player
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 /** Home-screen player. The playback service pushes changes; the launcher only asks on add, resize and boot. */
 class MurmurWidgetProvider : AppWidgetProvider() {
@@ -74,7 +73,6 @@ object MurmurWidget {
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor { task -> Thread(task, "murmur-widget-cover").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }
-    private val http by lazy { NativeNetwork.client.newBuilder().callTimeout(12, TimeUnit.SECONDS).build() }
 
     private var lastKey: String? = null
     private var coverKey: String? = null
@@ -233,7 +231,9 @@ object MurmurWidget {
         val urls = state.covers
         io.execute {
             if (loadingKey != key) return@execute
-            val image = urls.firstNotNullOfOrNull { url -> runCatching { download(url) }.getOrNull() }
+            // Last, the size the notification keeps on the phone: without a signal it is the one there is.
+            val image = (urls + urls.map { YouTubeArtwork.hd(it, 1080) }).distinct()
+                .firstNotNullOfOrNull { url -> runCatching { download(app, url) }.getOrNull() }
             main.post {
                 if (loadingKey == key) loadingKey = null
                 if (image != null) {
@@ -246,8 +246,8 @@ object MurmurWidget {
         return null
     }
 
-    private fun download(url: String): Bitmap? {
-        val bytes = http.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { response ->
+    private fun download(context: Context, url: String): Bitmap? {
+        val bytes = Covers.client(context).newCall(okhttp3.Request.Builder().url(url).build()).execute().use { response ->
             if (!response.isSuccessful) return null
             val body = response.body ?: return null
             if (body.contentLength() > MAX_COVER_BYTES) return null

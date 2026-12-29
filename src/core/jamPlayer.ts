@@ -1,6 +1,7 @@
 import { ownPlayer, remoteChanged, setRemote, type PlayerRemote, type PlayerState } from "./AudioOrchestrator";
 import { amDj, jamAsk, jamGuest, jamPosition, jamRemove, jamSeek, jamToggle, leaveJam, onJamGuestChange, refreshJam, type GuestSession, type JamSong } from "./jamGuest";
 import { readSongLink, songFromLink } from "./songLink";
+import { Audio, isNative } from "../native";
 import type { QueueItem } from "./types";
 
 /**
@@ -202,6 +203,14 @@ export function resolveJamTrack(track: QueueItem): Promise<QueueItem> {
 let ticking: ReturnType<typeof setInterval> | undefined;
 let active = false;
 function refreshView() { view = undefined; remoteChanged(); }
+/** What the service was last told. It can outlive the screens, so the first time it always hears it. */
+let held: boolean | undefined;
+/** The music of the JAM sounds on the other phone: this one must not go on with its kept songs by itself. */
+function holdReserve() {
+  if (!isNative || held === active) return;
+  held = active;
+  void Audio.setReserve({ hold: active }).catch(() => {});
+}
 
 function follow() {
   const session = jamGuest();
@@ -212,6 +221,7 @@ function follow() {
   }
   if (!!session !== active) {
     active = !!session;
+    holdReserve();
     clearInterval(ticking);
     view = undefined;
     setRemote(active ? remote : undefined);
@@ -225,6 +235,7 @@ function follow() {
 }
 /** The JAM sounds on the other phone: two songs at once would be noise. */
 function quiet() {
+  holdReserve();
   const own = ownPlayer.getSnapshot();
   if (active && (own.playing || own.loading)) void ownPlayer.pause();
 }

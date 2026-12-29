@@ -1,0 +1,61 @@
+/* MURMUR 2.29 · «Video de fondo»: a few seconds of the song's video, looping where the cover goes. */
+
+/* Under the header and the controls, over the cover's light; it scrolls away with the cover. */
+.player-clip { position: absolute; z-index: 0; inset: 0 0 auto; pointer-events: none; }
+.player-clip-loop { position: absolute; inset: 0 0 auto; }
+.player-clip-frame {
+  position: absolute;
+  inset: 0 var(--spare, 0px);
+  overflow: hidden;
+  /* Dissolves into the light behind the controls instead of ending in a line. */
+  -webkit-mask-image: linear-gradient(#000 56%, rgba(0, 0, 0, 0.88) 67%, rgba(0, 0, 0, 0.55) 80%, rgba(0, 0, 0, 0.2) 92%, transparent);
+  mask-image: linear-gradient(#000 56%, rgba(0, 0, 0, 0.88) 67%, rgba(0, 0, 0, 0.55) 80%, rgba(0, 0, 0, 0.2) 92%, transparent);
+}
+.player-clip-frame > video, .player-clip-frame > canvas { position: absolute; display: block; max-width: none; }
+/* The clip's first frame, only seen while the end of the loop dissolves into it. */
+.player-clip-frame > canvas { opacity: 0; }
+
+/* The phone's status bar and the header read on any video, also a white one. Wider than the screen, like the
+   video, so a song that leaves sideways never shows where the shade ends. */
+.player-clip-loop::after {
+  --header: calc(env(safe-area-inset-top, 0px) + 48px);
+  content: "";
+  position: absolute;
+  inset: 0 -80px auto;
+  height: calc(var(--header) + 96px);
+  background: linear-gradient(rgba(0, 0, 0, 0.62), rgba(0, 0, 0, 0.56) var(--header), rgba(0, 0, 0, 0.36) calc(var(--header) + 28px), rgba(0, 0, 0, 0.13) calc(var(--header) + 62px), transparent);
+}
+.expanded-player[data-clip] .player-dismiss-grip.compact b { color: #fff; }
+.expanded-player[data-clip] .player-dismiss-grip.compact::before { background: rgba(255, 255, 255, 0.6); }
+
+/* A video filmed upright fills the first screen, with the controls over it. */
+.player-clip-loop[data-shape="full"] > .player-clip-frame {
+  -webkit-mask-image: linear-gradient(#000 86%, transparent);
+  mask-image: linear-gradient(#000 86%, transparent);
+}
+.player-clip-loop[data-shape="full"]::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 38% -80px 0;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.56) 21%, rgba(0, 0, 0, 0.72) 42%, rgba(0, 0, 0, 0.8));
+}
+.expanded-player[data-clip="full"] .mix-now { backdrop-filter: none; background: rgba(18, 18, 18, 0.66); }
+.expanded-player[data-clip="full"] :is(.time-labels, .quality-line) { color: rgba(255, 255, 255, 0.88); }
+.expanded-player[data-clip="full"] .now-title .highlight { color: #e4d9ff; }
+
+/* Two columns: the cover does not scroll there, and the video plays inside it. */
+.player-clip.in-cover { inset: 0; z-index: 1; overflow: hidden; border-radius: 14px; }
+.in-cover .player-clip-frame { -webkit-mask-image: none; mask-image: none; }
+.in-cover .player-clip-loop::after { content: none; }
+
+/* The cover steps aside once the video is painted, and comes back the same way. */
+.art-stage[data-clip="on"] { opacity: 0 !important; transition: opacity 420ms ease-out 80ms; }
+.art-stage[data-clip="off"] { transition: opacity 240ms ease-out; }
+.expanded-player[aria-hidden="true"] .art-stage[data-clip="off"] { transition-duration: 60ms; }
+.expanded-player .ambient-cover::before { transition: opacity 300ms ease; }
+.expanded-player[data-clip] .ambient-cover::before { opacity: 0; }
+
+/* Opciones: «Solo con Wi-Fi» needs more room than the other two. */
+.segmented.player-video { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr); }
+.player-video .whole { white-space: nowrap; }

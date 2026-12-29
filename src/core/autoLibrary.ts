@@ -66,6 +66,14 @@ export function carTrack(t: QueueItem, viaYouTube: boolean, twin?: YouTubeSong |
   return { ...slim(bridged(t, twin)), bridgedFrom: "spotify" };
 }
 
+/** The YouTube Music twins already known for these Spotify songs; it never looks for new ones. */
+export async function savedTwins(tracks: QueueItem[]) {
+  const twins = new Map<string, YouTubeSong | null>();
+  const rows = await db.settings.bulkGet(tracks.filter((t) => t.source === "spotify").map((t) => "twin:v1:" + t.id));
+  rows.forEach((row) => { if (row) twins.set(row.key.slice(8), row.value as YouTubeSong | null); });
+  return twins;
+}
+
 export async function buildAutoLibrary(now = Date.now()): Promise<AutoLibrary> {
   const [tracks, playlists, history] = await Promise.all([
     db.tracks.toArray(),
@@ -74,12 +82,7 @@ export async function buildAutoLibrary(now = Date.now()): Promise<AutoLibrary> {
   ]);
   const viaYouTube = spotifyViaYouTube();
   const byId = new Map(tracks.map((t) => [t.id, t]));
-  const twins = new Map<string, YouTubeSong | null>();
-  if (viaYouTube) {
-    const keys = tracks.filter((t) => t.source === "spotify").map((t) => "twin:v1:" + t.id);
-    const rows = await db.settings.bulkGet(keys);
-    rows.forEach((row) => { if (row) twins.set(row.key.slice(8), row.value as YouTubeSong | null); });
-  }
+  const twins = viaYouTube ? await savedTwins(tracks) : new Map<string, YouTubeSong | null>();
   const songs = (ids: Iterable<string>) => {
     const out: AutoTrack[] = [];
     const seen = new Set<string>();

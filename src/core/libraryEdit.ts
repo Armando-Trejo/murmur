@@ -233,7 +233,7 @@ export async function addSongs(playlistId: string, songs: QueueItem[]) {
 
 /** What only means something while a song waits in the queue. */
 export function stripQueueFields(song: QueueItem): QueueItem {
-  const { queueId: _q, userQueued: _u, smart: _s, continuation: _c, mood: _m, moodKey: _k, moodAsked: _a, ...rest } = song;
+  const { queueId: _q, userQueued: _u, smart: _s, continuation: _c, reserve: _r, mood: _m, moodKey: _k, moodAsked: _a, ...rest } = song;
   return rest;
 }
 

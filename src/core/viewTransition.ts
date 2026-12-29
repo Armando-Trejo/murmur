@@ -51,11 +51,16 @@ export function startNavTransition(kind: NavTransition, update: () => void): boo
   const root = document.documentElement;
   const mine = ++latest;
   root.dataset.navTransition = kind;
+  // The bars cannot be touched while the page moves under them. A finger ends the move, so its tap counts.
+  let transition: ViewTransition | undefined;
+  const cut = () => transition?.skipTransition();
   const done = () => {
+    removeEventListener("pointerdown", cut, true);
     if (mine === latest) delete root.dataset.navTransition;
   };
   try {
-    const transition = document.startViewTransition(update);
+    transition = document.startViewTransition(update);
+    addEventListener("pointerdown", cut, { capture: true, once: true });
     transition.ready.catch(() => {});
     transition.updateCallbackDone.catch(() => {});
     transition.finished.then(done, done);

@@ -19,7 +19,7 @@ import { songKey } from "./blendMixes";
 import {
   applyMood, buildMomentMix, clearMomentMixCache, dayClass, focusedQueue, hourDistance, hourWindow, interleave,
   momentFor, momentMixPreview, momentProfile, momentReason, momentSubtitle, peekMomentMix, pickYours, playWeight,
-  rankDiscoveries, recentKeys, scoreSongs, spaceArtists, weightedOrder, type ScoredSong,
+  rankDiscoveries, recentKeys, scoreSongs, spaceArtists, topArtists, weightedOrder, type ScoredSong,
 } from "./momentMix";
 
 // Wednesday 25 November 2026, 20:00 (local time).
@@ -273,6 +273,14 @@ describe("choosing and ordering", () => {
 });
 
 describe("the words on the card", () => {
+  it("names no artist for the songs that do not say who plays", () => {
+    const songs = [
+      scored(song("a", "En vivo", "Artista por identificar"), 9),
+      scored(song("b", "Hawai", "Maluma"), 3),
+      scored(song("c", "Vuelve", "Shakira"), 2),
+    ];
+    expect(topArtists(songs, 2)).toEqual(["Maluma", "Shakira"]);
+  });
   const evening = momentFor(20, 3);
   it("says whose music it is", () => {
     expect(momentSubtitle("hour", ["Caifanes", "Enjambre"], evening)).toBe("Con Caifanes, Enjambre y lo que sueles oír a esta hora");

@@ -159,7 +159,7 @@ class YouTubeLibraryReader(private val cookie: String,private val config:JSONObj
             if (page == 0 && loggedOut != false) {
                 val menu = request(accountMenu = true)
                 check(YouTubePlaylistParser.hasSignedInAccount(menu)) {
-                    "No pudimos confirmar tu cuenta de YouTube Music. Renueva la sesión en Opciones (⋯)."
+                    "No pudimos confirmar tu cuenta de YouTube Music. Renueva la sesión en Opciones."
                 }
             }
             val rows = YouTubePlaylistParser.homeShelves(data)

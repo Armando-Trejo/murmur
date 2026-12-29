@@ -77,9 +77,14 @@ export function AlbumResults({
       {loading ? (
         <div className="album-grid" aria-hidden="true">
           {Array.from({ length: variant === "strip" ? 3 : 6 }, (_, i) => (
+            // The same lines as a real album, still empty: what is below does not move when they arrive.
             <div className="album-card is-skeleton" key={i}>
-              <div className="album-art skeleton" />
-              <div className="skeleton album-line" />
+              <div className="album-open">
+                <span className="album-art skeleton" />
+                <strong><span className="skeleton album-line" /></strong>
+                <small>&nbsp;</small>
+                <span className="album-source">&nbsp;</span>
+              </div>
             </div>
           ))}
         </div>

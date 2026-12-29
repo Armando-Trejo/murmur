@@ -83,11 +83,14 @@ export function spread(tracks: QueueItem[], limit: number, perArtist = 2, after?
  * Following its own picks, one after another, is how the music used to drift away.
  */
 export function anchorOf(queue: QueueItem[], current?: QueueItem): QueueItem | undefined {
-  const chosen = (t?: QueueItem) => !!t && !fromGuest(t) && (!!t.userQueued || !(t.smart || t.continuation));
+  // Nobody chose a song that only covers a lost signal.
+  const chosen = (t?: QueueItem) => !!t && !fromGuest(t) && !t.reserve && (!!t.userQueued || !(t.smart || t.continuation));
   if (chosen(current)) return current;
   const at = current ? queue.findIndex((t) => (current.queueId ? t.queueId === current.queueId : t.id === current.id)) : -1;
   const before = at >= 0 ? queue.slice(0, at + 1) : queue;
-  return [...before].reverse().find(chosen) ?? (fromGuest(current) ? [...before].reverse().find((t) => !fromGuest(t)) : undefined) ?? current;
+  return [...before].reverse().find(chosen) ?? (fromGuest(current) ? [...before].reverse().find((t) => !fromGuest(t)) : undefined)
+    // The song chosen without signal gave its place to a kept one: it waits right after it.
+    ?? (current?.reserve ? queue.slice(at + 1).find((t) => !fromGuest(t) && !t.reserve) : undefined) ?? current;
 }
 
 /**
@@ -138,7 +141,7 @@ export async function continuationPicks(
   const fresh = (t: QueueItem) => !lately.has(songKey(t));
   const habits = seed ? sampleLeaning(habitsAfter(seed, history, byId).map((h) => h.track).filter((t) => !used.has(songKey(t))), 4) : [];
   // Another song of what the owner was playing (the playlist, the album) widens the search.
-  const chosen = own.filter((t) => t !== seed && !t.smart && !t.continuation && songKey(t) !== (seed ? songKey(seed) : "")).slice(-12);
+  const chosen = own.filter((t) => t !== seed && !t.smart && !t.continuation && !t.reserve && songKey(t) !== (seed ? songKey(seed) : "")).slice(-12);
   // After a long while on one song, a pick that was heard to the end opens the next branch.
   const welcomed = well.filter((t) => t !== seed && (t.smart || t.continuation));
   const branches = chosen.length ? chosen : welcomed;

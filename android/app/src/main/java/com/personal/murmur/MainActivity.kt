@@ -9,7 +9,12 @@ import androidx.core.content.ContextCompat
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.JSObject
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Handler
+import android.os.Looper
 import android.view.View
+import android.webkit.WebSettings
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -23,6 +28,8 @@ class MainActivity : BridgeActivity() {
         // locked Android must not treat it as an idle page (it would freeze the guests' requests).
         bridge?.webView?.setRendererPriorityPolicy(android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT, false)
         bridge?.webView?.let(WebAwake::attach)
+        keepSeen(!NetworkState.online(this))
+        runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(signal, Handler(Looper.getMainLooper())) }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.BLACK; window.navigationBarColor = Color.BLACK
         WindowInsetsControllerCompat(window, window.decorView).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = false }
@@ -49,6 +56,14 @@ class MainActivity : BridgeActivity() {
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handleIntent(intent) }
     /** Screen-off while MURMUR is in front and music plays: show the music screen over the lock screen. */
     private val screenOff = object : BroadcastReceiver() { override fun onReceive(context: Context?, intent: Intent?) { if (visible) showLockVisualizer() } }
+    /** Without a signal what was already seen is used as it is: YouTube marks its covers as old after two hours. */
+    private val signal = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = keepSeen(false)
+        override fun onLost(network: Network) = keepSeen(true)
+    }
+    private fun keepSeen(yes: Boolean) {
+        bridge?.webView?.settings?.cacheMode = if (yes) WebSettings.LOAD_CACHE_ELSE_NETWORK else WebSettings.LOAD_DEFAULT
+    }
     private var visible = false
     private var keyboardOpen = false
     private var lockShownAt = 0L
@@ -73,7 +88,7 @@ class MainActivity : BridgeActivity() {
         if (WakeWordService.enabled(this) && !WakeWordService.running) {
             val started = runCatching { WakeWordService.start(this) }.getOrDefault(false)
             if (!started && !WakeWordService.canListen(this)) NativeEvents.emit("onVoiceError", JSObject().put("message",
-                "«Ok MURMUR» está activado pero falta el permiso del micrófono. Vuelve a activarlo en Opciones (⋯)."))
+                "«Ok MURMUR» está activado pero falta el permiso del micrófono. Vuelve a activarlo en Opciones."))
         }
     }
     override fun onStop() { visible = false; WebAwake.onHidden(); HybridMediaService.uiVisible = false; WakeWordService.appVisible = false; super.onStop() }
@@ -96,5 +111,9 @@ class MainActivity : BridgeActivity() {
         }
     }
     private fun handleIntent(intent: Intent?) { val uri = intent?.data; if (uri?.scheme == "com.personal.murmur" && uri.host == "oauth-return") return; if (uri?.scheme == "com.personal.murmur" && uri.host == "oauth") { (bridge.getPlugin("AuthBridge")?.instance as? AuthBridgePlugin)?.oauthCallback(uri); return }; val text = if (intent?.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT) else if (intent?.action == Intent.ACTION_VIEW) uri?.toString() else null; text?.let { NativeEvents.emit("onSharedUrlReceived", JSObject().put("url", it.take(3000))) }; intent?.getStringExtra("shortcut")?.let { NativeEvents.emit("onShortcutReceived", JSObject().put("target", it)) } }
-    override fun onDestroy() { unregisterReceiver(bluetooth); unregisterReceiver(screenOff); super.onDestroy() }
+    override fun onDestroy() {
+        unregisterReceiver(bluetooth); unregisterReceiver(screenOff)
+        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(signal) }
+        super.onDestroy()
+    }
 }

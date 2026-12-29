@@ -68,7 +68,10 @@ interface AudioBridge {
   seekTo(o: { positionMs: number }): Promise<void>;
   triggerManualMix(): Promise<void>;
   setAutoMixMode(o: { mode: string }): Promise<void>;
-  networkState(): Promise<{ online: boolean; metered: boolean; charging: boolean }>;
+  /** [saver]: the phone is saving battery. */
+  networkState(): Promise<{ online: boolean; metered: boolean; charging: boolean; saver?: boolean }>;
+  /** Whether the network brings anything, asked for real: it takes 4 s at most. */
+  networkReaches(): Promise<{ reaches: boolean }>;
   deleteOfflineAudio(o: { path: string }): Promise<{ deleted: boolean }>;
   downloadOfflineAudio(o: {
     videoId: string;
@@ -103,6 +106,26 @@ interface AudioBridge {
   installUpdate(o: { url: string; reuse?: boolean }): Promise<{ installing: boolean }>;
   /** The library copy Android Auto browses (see core/autoLibrary). */
   setAutoLibrary(o: { json: string }): Promise<void>;
+  /**
+   * Music without signal (see core/reserve): `json` is the list of songs that may go on by themselves
+   * (`{"tracks":[QueueItem]}`), `enabled` the listener's choice, and `hold` stops it while this phone
+   * only follows someone else's JAM. Each field is optional and changes only what it names.
+   */
+  setReserve(o: { json?: string; enabled?: boolean; hold?: boolean }): Promise<void>;
+  /** `songs`: how many of the list are whole on this phone right now. */
+  getReserve(): Promise<{ enabled: boolean; songs: number }>;
+  /**
+   * A song that plays without signal: first one that already waits in the queue (`moved: true`, it is
+   * one of `waiting`), then one of the reserve that is not in `recent` (ids and videoIds, oldest first).
+   * Empty when nothing is saved or the listener turned it off.
+   */
+  pickKept(o: { waiting: QueueItem[]; recent: string[] }): Promise<{ track?: QueueItem; moved?: boolean }>;
+  /**
+   * A few silent seconds of a video, as a small MP4 in the app's cache, for the player's background.
+   * `sharp`: 720p instead of 480p. `savedOnly`: never touches the network (empty when it is not saved).
+   * `still: true`: the upload is a fixed picture, there is nothing to show.
+   */
+  loopClip(o: { videoId: string; sharp?: boolean; savedOnly?: boolean }): Promise<{ path?: string; still?: boolean }>;
   /** Spotify for Developers or MURMUR's GitHub pages in the browser. */
   openLink(o: { url: string }): Promise<void>;
   /** `every`: the presenter talks every song (1), every 3 or every 5; `moods`: in blocks, the endless queue changes mood. */
@@ -113,6 +136,19 @@ interface AudioBridge {
     name: string,
     callback: (event: any) => void,
   ): Promise<PluginListenerHandle>;
+}
+/**
+ * The service changed what comes next by itself because the signal went away or came back
+ * (event `onQueueCovered`). The web layer mirrors it in its own queue: first it takes out the entries
+ * in `remove` that have not played, then it puts `add` right after `afterQueueId`.
+ * `start`: the first one of `add` starts now, in place of a song the connection cut (not a skip).
+ */
+export interface QueueCovered {
+  afterQueueId?: string;
+  afterId?: string;
+  add: QueueItem[];
+  remove: string[];
+  start: boolean;
 }
 export interface ConnectionStatus {
   spotify: boolean;

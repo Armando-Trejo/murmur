@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Reorder, useDragControls, useReducedMotion } from "framer-motion";
+import { PresenceContext, Reorder, useDragControls, useReducedMotion } from "framer-motion";
 import { Check, GripVertical } from "lucide-react";
 import { haptic } from "../core/haptics";
 import { HOME_PRESETS, SECTION_INFO, setHomeLayout, toggleSection, useHomeLayout, withChange, withPreset,
@@ -85,10 +85,13 @@ export function HomeEditor({ onMixChange }: { onMixChange: () => void }) {
       </div>
       <h3>Qué se muestra y en qué orden</h3>
       <p className="home-hint">Apaga lo que no quieras ver y arrastra los puntos de la izquierda para ordenar. Se guarda solo.</p>
-      <Reorder.Group axis="y" values={layout.order} className="home-rows" layoutScroll={!reduced}
-        onReorder={(order: HomeSection[]) => setHomeLayout(withChange(layout, { order }))}>
-        {layout.order.map((id) => <Row key={id} id={id} layout={layout} onMove={(step) => move(id, step)} />)}
-      </Reorder.Group>
+      {/* The rows stay out of the sheet's farewell: once gone (back to the guide), it would wait for them forever. */}
+      <PresenceContext.Provider value={null}>
+        <Reorder.Group axis="y" values={layout.order} className="home-rows" layoutScroll={!reduced}
+          onReorder={(order: HomeSection[]) => setHomeLayout(withChange(layout, { order }))}>
+          {layout.order.map((id) => <Row key={id} id={id} layout={layout} onMove={(step) => move(id, step)} />)}
+        </Reorder.Group>
+      </PresenceContext.Provider>
       {!(layout.hidden.includes("youtube") && layout.hidden.includes("spotify")) &&
         <Choice title="Carátulas de YouTube Music y Spotify" options={CARDS} value={layout.cards}
           onChange={(cards) => setHomeLayout(withChange(layout, { cards }))} />}

@@ -17,14 +17,16 @@ class OkHttpDownloader : Downloader() {
         request.headers().forEach { (key, values) -> builder.removeHeader(key); values.forEach { builder.addHeader(key, it) } }
         val bytes = request.dataToSend()
         builder.method(request.httpMethod(), bytes?.toRequestBody())
-        return NativeNetwork.client.newCall(builder.build()).execute().use { r ->
+        return NativeNetwork.pageClient.newCall(builder.build()).execute().use { r ->
             Response(r.code, r.message, r.headers.toMultimap(), r.body?.string() ?: "", r.request.url.toString())
         }
     }
 }
 object NativeNetwork {
     const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36"
-    val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS).build()
+    val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS).eventListener(OpenConnections).addNetworkInterceptor(OpenConnections).build()
+    /** What opens a song: it answers in a second or two, so one that hangs is asked again soon. */
+    val pageClient: OkHttpClient = client.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
     /** The music itself: a connection that hangs (Wi-Fi to mobile data, a lift) is dropped while there is still buffer. */
     val mediaClient: OkHttpClient = client.newBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
     private var ready = false
@@ -35,6 +37,7 @@ object NativeNetwork {
         val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
         val info = StreamInfo.getInfo(extractor)
         reportLoudness(videoId, extractor)
+        runCatching { tracks.put(videoId, tracksIn(info)) }
         return info
     }
     /**
@@ -124,11 +127,12 @@ object NativeNetwork {
     fun cachedAudio(videoId: String) = resolved.get(videoId)?.takeIf { linkStillValid(it) }
     /** Drops a link that failed to play so the next attempt resolves a fresh one. */
     fun forget(videoId: String) = resolved.remove(videoId)
-    internal fun resetForTests() { resolved.clear(); inflight.clear(); owners.clear(); renewals.clear(); renewedAt.clear(); directBlockedUntil = 0 }
+    internal fun resetForTests() { resolved.clear(); tracks.clear(); tracksBlockedUntil = 0; inflight.clear(); owners.clear(); renewals.clear(); renewedAt.clear(); directBlockedUntil = 0 }
     internal fun restoreForTests() {
         resetForTests()
         directResolver = YouTubeMusicResolver::resolve
         extractorResolver = defaultExtractor
+        tracksResolver = defaultTracks
         clock = { System.currentTimeMillis() }
     }
     fun resolveAudio(videoId:String,preferNewPipe:Boolean=false,forceRefresh:Boolean=false):YouTubeMusicResolver.Audio {
@@ -190,6 +194,32 @@ object NativeNetwork {
                 "YouTube limitó las solicitudes de audio. Espera un momento y reintenta.")
             else -> ProviderFailure("AUDIO_UNAVAILABLE", status, "youtube", "playback",
                 "YouTube no pudo abrir esta versión. Reintenta o elige otra versión.")
+        }
+    }
+
+    /** One silent H.264 file of a video. It opens with its header and the index of its fragments, up to byte [indexEnd]. */
+    data class VideoTrack(val itag: Int, val width: Int, val height: Int, val url: String, val indexEnd: Int)
+    /** YouTube sends these in the same answer as the audio, so [extract] keeps them and the moving background costs no request of its own. */
+    private val tracks = AudioSourceCache<List<VideoTrack>>(capacity = 48, lifetimeMs = 3 * 60 * 60_000L, now = { clock() })
+    private val defaultTracks: (String) -> List<VideoTrack> = { tracksIn(extract(it)) }
+    internal var tracksResolver: (String) -> List<VideoTrack> = defaultTracks
+    /** Once YouTube limits the requests, a background is not worth making it last longer for the music. */
+    @Volatile private var tracksBlockedUntil = 0L
+    private fun tracksIn(info: StreamInfo) = info.videoOnlyStreams
+        .filter { it.isUrl && it.deliveryMethod == org.schabi.newpipe.extractor.stream.DeliveryMethod.PROGRESSIVE_HTTP && it.codec?.startsWith("avc1") == true && it.indexEnd > 0 }
+        .map { VideoTrack(it.itag, it.width, it.height, it.content, it.indexEnd) }
+    private fun expired(track: VideoTrack) = parameter(track.url, "expire")?.toLongOrNull()?.let { it * 1000 - clock() <= EXPIRY_MARGIN_MS } ?: false
+    /** Empty when YouTube has no such file (live streams). [fresh] asks again, for links it refused. */
+    fun videoTracks(videoId: String, fresh: Boolean = false): List<VideoTrack> {
+        if (!fresh) {
+            // The song itself may be asking right now; its answer is the same one.
+            if (inflight.containsKey(videoId)) resolveAudio(videoId)
+            tracks.get(videoId)?.takeIf { it.none(::expired) }?.let { return it }
+        }
+        if (clock() < tracksBlockedUntil) throw ProviderFailure("AUDIO_RATE_LIMIT", 429, "youtube", "playback", "YouTube limitó las solicitudes. Espera un momento y reintenta.")
+        return try { tracksResolver(videoId).also { tracks.put(videoId, it) } }
+        catch (failure: Exception) {
+            throw sourceFailure(failure).also { if (it.code == "AUDIO_RATE_LIMIT") tracksBlockedUntil = clock() + DIRECT_BLOCK_MS }
         }
     }
 }

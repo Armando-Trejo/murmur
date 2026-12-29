@@ -100,7 +100,7 @@ class AuthBridgePlugin : Plugin() {
             .setPackage("com.spotify.music").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         try { activity.startActivity(intent) }
         catch (_: android.content.ActivityNotFoundException) {
-            throw ProviderFailure("SPOTIFY_APP_NOT_INSTALLED", 404, "spotify", "playback", "Instala Spotify o elige otro modo en Opciones (⋯).")
+            throw ProviderFailure("SPOTIFY_APP_NOT_INSTALLED", 404, "spotify", "playback", "Instala Spotify o elige otro modo en Opciones.")
         }
     }
     @PluginMethod fun spotifyAndroidSetup(call: PluginCall) = async(call) { withContext(Dispatchers.IO) {

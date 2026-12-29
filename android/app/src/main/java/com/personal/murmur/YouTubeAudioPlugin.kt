@@ -12,10 +12,11 @@ import org.json.JSONObject
 import org.json.JSONArray
 import java.io.File
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @CapacitorPlugin(name = "YouTubeAudio")
 class YouTubeAudioPlugin : Plugin() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    override fun load() { NativeEvents.attach(this); NativeNetwork.init() }
+    override fun load() { NativeEvents.attach(this); NativeNetwork.init(); OpenConnections.watch(context) }
     fun emit(event: String, data: JSObject) { notifyListeners(event, data, event in setOf("onSharedUrlReceived", "onVoiceCommandCaptured", "onVoiceError", "onShortcutReceived", "onAuthChanged", "onAuthError", "onSpotifyEngineAuthorized","onOpenPlayer","onAppBackground")) }
     private fun async(call: PluginCall, block: suspend () -> JSObject?) { scope.launch { try { val result = block(); call.resolve(result ?: JSObject()) } catch (e: ProviderFailure) { call.reject(e.message ?: "No se pudo abrir el audio", e.code) }
         catch (e: Exception) { call.reject(e.message ?: "No se pudo completar la operación", e) } } }
@@ -97,12 +98,17 @@ class YouTubeAudioPlugin : Plugin() {
                 val sources = if (local != null && local.canonicalPath.startsWith(root) && local.isFile) {
                     listOf(PlaybackSource(local.absolutePath))
                 } else {
-                    val info = withContext(Dispatchers.IO) {
-                        NativeNetwork.resolveAudio(call.getString("videoId") ?: error("Falta el ID"), forceRefresh = refresh)
+                    // A whole copy on the phone opens at once and needs no signal; a retry asks the network when there is one.
+                    val kept = if (refresh && NetworkState.online(context)) null
+                        else withContext(Dispatchers.IO) { MediaCache.complete(context, call.getString("videoId").orEmpty()) }
+                    if (kept != null) listOf(kept) else {
+                        val info = withContext(Dispatchers.IO) {
+                            NativeNetwork.resolveAudio(call.getString("videoId") ?: error("Falta el ID"), forceRefresh = refresh)
+                        }
+                        duration = info.duration.toDouble()
+                        description = info.description
+                        info.sources
                     }
-                    duration = info.duration.toDouble()
-                    description = info.description
-                    info.sources
                 }
                 check(PlaybackRequests.isCurrent(generation)) { "Reproducción sustituida por otra solicitud" }
                 service().also {
@@ -121,7 +127,7 @@ class YouTubeAudioPlugin : Plugin() {
             currentService?.finishSelection(generation)
         }
     }
-    @PluginMethod fun preloadNextStream(call: PluginCall) = async(call) { val ticket=PlaybackRequests.snapshot(); val d = data(call); val source = withContext(Dispatchers.IO) { val local = call.getString("offlinePath"); if (local != null && File(local).canonicalPath.startsWith(File(context.filesDir, "offline_tracks").canonicalPath + File.separator) && File(local).isFile) PlaybackSource(local) else NativeNetwork.resolveAudio(call.getString("videoId") ?: error("Falta el ID")).sources.first() }; if(PlaybackRequests.isCurrent(ticket)) service().preloadSource(source, d); null }
+    @PluginMethod fun preloadNextStream(call: PluginCall) = async(call) { val ticket=PlaybackRequests.snapshot(); val d = data(call); val source = withContext(Dispatchers.IO) { OfflineReserve.source(context, d) ?: NativeNetwork.resolveAudio(call.getString("videoId") ?: error("Falta el ID")).sources.first() }; if(PlaybackRequests.isCurrent(ticket)) service().preloadSource(source, d); null }
     /** Warms the link cache for likely next taps. Links only, at most 3, never audio bytes; only a blocked upload is told («onAudioBlocked»). */
     @PluginMethod fun prefetchAudio(call: PluginCall) {
         val array = call.getArray("videoIds") ?: JSArray()
@@ -156,8 +162,13 @@ class YouTubeAudioPlugin : Plugin() {
         val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
         val caps = manager?.getNetworkCapabilities(manager.activeNetwork)
         call.resolve(JSObject().put("online", caps != null).put("metered", manager?.isActiveNetworkMetered ?: true)
+            .put("saver", context.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode ?: false)
             .put("charging", context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                 ?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0)?.let { it != 0 } ?: false))
+    }
+    /** There is a network, and nothing arrives: a signal too weak, a Wi-Fi without internet. */
+    @PluginMethod fun networkReaches(call: PluginCall) = async(call) {
+        JSObject().put("reaches", withContext(Dispatchers.IO) { NetworkState.reaches(context) })
     }
     /** Deletes one downloaded file, only inside MURMUR's own offline folder. */
     @PluginMethod fun deleteOfflineAudio(call: PluginCall) {
@@ -208,6 +219,39 @@ class YouTubeAudioPlugin : Plugin() {
         withContext(Dispatchers.IO) { AutoLibrary.save(context, json) }
         HybridMediaService.instance?.libraryChanged()
         null
+    }
+    /** The songs that keep the music going without signal, the most listened first; the phone uses the ones it holds whole. */
+    @PluginMethod fun setReserve(call: PluginCall) = async(call) {
+        val json = call.getString("json")
+        require(json == null || json.length < 2_000_000) { "Reserva demasiado grande" }
+        call.getBoolean("enabled")?.let { OfflineReserve.setEnabled(context, it) }
+        call.getBoolean("hold")?.let { OfflineReserve.held = it }
+        if (json != null) { withContext(Dispatchers.IO) { OfflineReserve.save(context, json) }; Covers.keep(context) }
+        null
+    }
+    @PluginMethod fun getReserve(call: PluginCall) = async(call) {
+        val songs = withContext(Dispatchers.IO) { OfflineReserve.ready(context) }
+        JSObject().put("enabled", OfflineReserve.enabled(context)).put("songs", songs)
+    }
+    /** A song picked on screen could not be brought: one that is on the phone can sound meanwhile. */
+    @PluginMethod fun pickKept(call: PluginCall) = async(call) {
+        if (OfflineReserve.held || !OfflineReserve.enabled(context)) return@async JSObject()
+        val waiting = call.getArray("waiting") ?: JSArray()
+        val recent = call.getArray("recent") ?: JSArray()
+        val choice = withContext(Dispatchers.IO) {
+            OfflineReserve.choose(context, (0 until waiting.length()).mapNotNull { waiting.optJSONObject(it) },
+                (0 until recent.length()).map { recent.optString(it) })
+        } ?: return@async JSObject()
+        HybridMediaService.instance?.reserveGiven()
+        JSObject().put("track", choice.track).put("moved", choice.moved)
+    }
+    /** A few seconds of the song's video, without sound, for the player's background. */
+    @PluginMethod fun loopClip(call: PluginCall) = async(call) {
+        val clip = withContext(Dispatchers.IO) {
+            LoopClip.get(context, call.getString("videoId") ?: error("Falta el ID"),
+                call.getBoolean("sharp") ?: false, call.getBoolean("savedOnly") ?: false)
+        }
+        JSObject().put("path", clip.file?.absolutePath).put("still", clip.still)
     }
     /** Opens a help page in the browser: Spotify for Developers (guided setup) or MURMUR's own pages. */
     @PluginMethod fun openLink(call: PluginCall) {

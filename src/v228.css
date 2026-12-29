@@ -19,9 +19,11 @@
   pointer-events: none;
   transition: opacity 180ms ease;
 }
+/* The colour of the song reaches the edge of the screen, with no empty strip for a scrollbar. */
+.expanded-player::-webkit-scrollbar { display: none; }
 /* On the way down, what passes under the header fades out instead of crossing its buttons. */
 @media (max-width: 1179px), (max-height: 599px) {
-  .player-top[data-scrolled]:not([data-compact])::before {
+  .player-top[data-scrolled]::before {
     inset: calc(-1 * env(safe-area-inset-top, 0px)) calc(50% - 50vw) -22px;
     background: linear-gradient(#0d0c11 72%, transparent);
     box-shadow: none;
@@ -33,6 +35,9 @@
 /* Over the queue, the header shows the song next to the close button. */
 .player-top[data-compact] > .player-dismiss-grip,
 .player-top[data-compact] > .player-top-actions { visibility: hidden; }
+/* The header brings its own play button: the row of controls under it leaves whole, not in halves. */
+.expanded-player .transport { transition: opacity 140ms ease, visibility 140ms; }
+.expanded-player:has(> .player-top[data-compact]) .transport { opacity: 0; visibility: hidden; }
 .player-top-song {
   position: absolute;
   inset: 0 0 0 48px;
@@ -260,6 +265,7 @@
   .expanded-player { overflow-x: hidden; }
   .player-top[data-compact] > .player-dismiss-grip,
   .player-top[data-compact] > .player-top-actions { visibility: visible; }
+  .expanded-player:has(> .player-top[data-compact]) .transport { opacity: 1; visibility: visible; }
 }
 @media (min-width: 1000px) {
   .lyrics-screen { left: 232px; }
@@ -386,9 +392,10 @@
 @media (max-width: 379px) { .topbar .icon-button { width: 42px; } }
 
 /* ---------- Editar inicio ---------- */
-.home-editor h2 { position: sticky; top: -12px; z-index: 3; margin: 0 -22px 6px; padding: 14px 66px 10px 22px; background: #1e1e1e; }
-.action-sheet:has(.home-editor) .sheet-handle { margin-bottom: 4px; }
-.action-sheet:has(.home-editor) .sheet-close { position: sticky; float: right; top: 0; right: 0; margin: 0 -12px 0 0; z-index: 4; }
+/* On long sheets the title and the X stay in sight. */
+.home-editor h2, .guide h2 { position: sticky; top: -12px; z-index: 3; margin: 0 -22px 6px; padding: 14px 66px 10px 22px; background: #1e1e1e; }
+.action-sheet:has(.home-editor, .guide) .sheet-handle { margin-bottom: 4px; }
+.action-sheet:has(.home-editor, .guide) .sheet-close { position: sticky; float: right; top: 0; right: 0; margin: 0 -12px 0 0; z-index: 4; }
 .home-hint.home-start { margin: 0 0 12px; }
 .home-hint { margin: -4px 0 6px; font-size: 0.8rem; color: var(--secondary); }
 .home-editor h3 { margin: 24px 0 8px; font-size: 0.95rem; font-weight: 600; }
@@ -442,13 +449,15 @@
 @media (min-width: 1000px) { .video-carousel { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 
 /* ---------- Cómo usar lo nuevo ---------- */
-.guide h2 { margin: 0 44px 18px 0; }
+.guide h2 { margin-bottom: 12px; }
 .guide ul { list-style: none; margin: 0 0 22px; padding: 0; display: grid; gap: 20px; }
 .guide li { display: flex; gap: 14px; }
-.guide > .button { position: sticky; bottom: 4px; z-index: 2; box-shadow: 0 0 0 6px #1e1e1e, 0 -14px 18px 6px #1e1e1e; }
+.guide > .button { position: sticky; bottom: 0; z-index: 2; box-shadow: 0 0 0 6px #1e1e1e, 0 7px 0 6px #1e1e1e, 0 -14px 18px 6px #1e1e1e; }
+/* The sheet keeps room under the button for the gesture bar: without this the text shows again there as it goes by. */
+.guide > .button::after { content: ""; position: absolute; inset: 100% -6px auto; height: calc(25px + env(safe-area-inset-bottom)); background: #1e1e1e; pointer-events: none; }
 .guide-open > svg { flex: none; margin-left: auto; color: var(--secondary); }
 .guide h3 { margin: 0 0 3px; font-size: 1rem; font-weight: 650; }
-.guide p { margin: 0 0 3px; font-size: 0.88rem; line-height: 1.45; color: var(--secondary); }
+.guide p { margin: 0 0 3px; font-size: 0.88rem; line-height: 1.45; color: var(--secondary); text-wrap: pretty; }
 .guide-icon { flex: none; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 13px; color: var(--brand-readable); background: rgba(255, 255, 255, 0.07); }
 .guide-card { display: flex; align-items: center; gap: 4px; padding: 10px 6px 10px 12px; border-radius: 18px; background: var(--surface); }
 .home-provider-region > .guide-card { margin-block: 4px 16px; }

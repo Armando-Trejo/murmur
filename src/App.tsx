@@ -39,6 +39,7 @@ import {
   Reorder,
   useReducedMotion,
   useDragControls,
+  useMotionValue,
   type MotionStyle,
 } from "framer-motion";
 import {
@@ -96,7 +97,7 @@ import {
   exportBackup,
   importBackup,
 } from "./core/db";
-import { ownPlayer, player } from "./core/AudioOrchestrator";
+import { onPlayerNotice, ownPlayer, player } from "./core/AudioOrchestrator";
 import {
   generateMix,
   getLyrics,
@@ -121,7 +122,9 @@ import {
   AppearanceSettings,
   useAppearance,
 } from "./components/AppearanceSettings";
-import { artworkFor } from "./core/artwork";
+import { artworkFor, artworkOptions, bringPicture } from "./core/artwork";
+import { insist } from "./core/insist";
+import { watchSignal } from "./core/signal";
 import { Cover } from "./components/Cover";
 import { ArtistProfile } from "./components/ArtistProfile";
 import { OverflowMenu, type MenuEntry } from "./components/OverflowMenu";
@@ -150,6 +153,8 @@ import {
 import { uniqueSongs } from "./core/dedupe";
 import { CollectionDownloadButton, CollectionDownloadLine, DownloadMark, DownloadsCard, SongDownloadAction, songsText } from "./components/Downloads";
 import { downloadSongs, getDownloads, onDownloadsFinished, removeDownloads, resumeDownloads, retryFailed, useDownloads, waitForWifi } from "./core/downloads";
+import { PlayerVideoSetting } from "./components/PlayerVideoSetting";
+import { OfflineMusicSetting } from "./components/OfflineMusicSetting";
 import { SmartDownloadsSetting } from "./components/SmartDownloadsSetting";
 import { runSmartDownloads } from "./core/smartDownloads";
 import type { CustomArtwork } from "./core/types";
@@ -169,6 +174,7 @@ import { UpdateCard, installRelease } from "./components/UpdateCard";
 import { GuestModeSetting } from "./components/GuestModeSetting";
 import { PullToRefresh } from "./components/PullToRefresh";
 import { syncAutoLibrary, type AutoTrack } from "./core/autoLibrary";
+import { syncReserve } from "./core/reserve";
 import { Fold } from "./components/Fold";
 import { Welcome, needsWelcome } from "./components/Welcome";
 import { authFailed, onAccountsChanged, spotifyAnswered } from "./core/accounts";
@@ -402,13 +408,16 @@ export default function App() {
 
   const [playlistName, setPlaylistName] = useState("");
 
+  const [online, setOnline] = useState(navigator.onLine);
+  const signalBackAt = useRef(0);
   const [lyricLookup, setLyricLookup] = useState<{
-    key: string; result?: LyricsResult; failed?: boolean;
+    key: string; result?: LyricsResult; failed?: boolean; offline?: boolean;
   }>();
   const [lyricsRetry, setLyricsRetry] = useState(0);
   const lyricKey = current ? JSON.stringify([current.queueId || current.id, current.title,
     current.artist, current.duration]) : "";
-  const lyricsState = lyricLookup?.key === lyricKey ? lyricLookup : undefined;
+  // What could not be looked for without a signal is on its way again as soon as there is one.
+  const lyricsState = lyricLookup?.key === lyricKey && !(lyricLookup.offline && online) ? lyricLookup : undefined;
   const reduced = useReducedMotion();
   const [status, setStatus] = useState<ConnectionStatus>({
     spotify: false,
@@ -416,7 +425,6 @@ export default function App() {
     oauth: false,
   });
   const [busy, setBusy] = useState("");
-  const [online, setOnline] = useState(navigator.onLine);
   // «Modo invitado»: what others play is not written in the owner's YouTube Music history either.
   useEffect(() => {
     if (!isNative || !status.youtube) return;
@@ -529,8 +537,9 @@ export default function App() {
     [allTracks],
   );
   const storedPlaylists = useLiveQuery(() => db.playlists.toArray(), [], []);
-  // Android Auto keeps a copy of the library to browse while the app is closed.
-  useEffect(() => { syncAutoLibrary(); }, [storedTracks, storedPlaylists]);
+  // Android Auto keeps a copy of the library to browse while the app is closed, and the service the
+  // songs that go on without signal.
+  useEffect(() => { syncAutoLibrary(); syncReserve(); }, [storedTracks, storedPlaylists]);
   const playlists = useMemo(
     () =>
       storedPlaylists.map((playlist) => {
@@ -648,6 +657,8 @@ export default function App() {
   const playerRise = useRef<PlayerRiseHandle>(null);
   const miniRise = useMiniRise(playerRise, () => setExpanded(true));
   useFitCover(expanded, current?.queueId ?? current?.id ?? "");
+  /** How far the finger has taken the cover sideways; its video goes along (PlayerClip). */
+  const coverX = useMotionValue(0);
   useHeaderScroll();
   // Smart downloads: on start, every hour and when the connection returns (Wi-Fi only, inside).
   useEffect(() => {
@@ -737,6 +748,7 @@ export default function App() {
     if (state.error) notify(state.error, "error");
   }, [state.error]);
   useEffect(() => onJamNotice(notify));
+  useEffect(() => onPlayerNotice((message) => notify(message, "info")));
   // Out of the JAM and with nothing of your own to show, the full player closes.
   useEffect(() => { if (!jam && !current && nav.route.player) nav.close("player"); }, [!!jam]);
   const wasDj = useRef(false);
@@ -1029,12 +1041,12 @@ export default function App() {
           run: () => void Voice.shareText({ title: "Reporte de MURMUR " + version, text: report + (recent ? "\n\nErrores recientes:\n" + recent : "") }).catch(() => {}),
         });
       }).catch(() => {});
-    const on = () => setOnline(navigator.onLine);
-    window.addEventListener("online", on);
-    window.addEventListener("offline", on);
+    const stopWatching = watchSignal((back) => {
+      if (back) signalBackAt.current = Date.now();
+      setOnline(back);
+    });
     return () => {
-      window.removeEventListener("online", on);
-      window.removeEventListener("offline", on);
+      stopWatching();
       clearTimeout(hints);
     };
   }, []);
@@ -1133,7 +1145,7 @@ export default function App() {
       void add("onVoiceError", (e) => notify(e.message, "error"));
       // "Ok MURMUR" was confirmed and the phone is listening for the request.
       void add("onVoiceListening", (e) => setWakeListening(!!e.listening));
-      void add("onPlaybackNotice", (e) => notify(e.message, "error"));
+      void add("onPlaybackNotice", (e) => notify(e.message, e.kind ?? "error"));
       void add("onShortcutReceived", (e) => {
         if (e.target === "mix")
           latestNative.current.nav.push({ view: "library", playlistId: DAILY_ID });
@@ -1214,31 +1226,46 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [query, provider]);
   useEffect(() => {
-    // Looked for as soon as the player opens (its lyrics are part of it), once per song.
+    // Looked for as soon as the player opens (its lyrics are part of it), once per song; and again when the
+    // signal is back. Without one, only the lyrics already on the phone are.
     if (!expanded || !current || jamWait || (lyricLookup?.key === lyricKey && lyricLookup.result)) return;
     const controller = new AbortController();
     let live = true;
+    // The signal has just come back: an answer may still get lost on its way, so the first try does not wait long.
+    const back = Date.now() - signalBackAt.current < 5000;
     setLyricLookup(undefined);
-    const timeout = setTimeout(() => controller.abort(), 8000);
+    const timeout = setTimeout(() => controller.abort(), back ? 12_000 : 8000);
     // In a JAM, the other phone already has them; if it does not answer, they are looked for here.
-    const found: Promise<LyricsResult> = !isJamEntry(current) ? getLyrics(current, controller.signal)
+    const look = () => !online ? getLyrics(current, controller.signal)
+      : insist(signal => getLyrics(current, signal), { pauses: [1500, 2500], limits: back ? [3500] : [], signal: controller.signal });
+    const found: Promise<LyricsResult> = !isJamEntry(current) || !online ? look()
       : jamAsk("lyrics", { params: { id: current.queueId! } })
         .then((said: JamLyrics) => {
           if (!said.timed?.length && !said.plain && !said.instrumental) throw new Error("none");
           return { ...said, timed: said.timed ?? [] } as LyricsResult;
         })
-        .catch(() => getLyrics(current, controller.signal));
+        .catch(look);
     void found.then(result => {
       if (live) setLyricLookup({ key: lyricKey, result });
     }).catch(() => {
-      if (live) setLyricLookup({ key: lyricKey, failed: true });
+      if (live) setLyricLookup({ key: lyricKey, failed: true, offline: !online });
     }).finally(() => clearTimeout(timeout));
     return () => {
       live = false;
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [expanded, lyricKey, lyricsRetry]);
+  }, [expanded, lyricKey, lyricsRetry, online]);
+  // The cover of the next song, while there is a signal to bring it.
+  const following = state.queue[state.index + 1];
+  useEffect(() => {
+    if (!following || !online) return;
+    const timer = setTimeout(() => {
+      void bringPicture(artworkOptions(following, "small"));
+      if (expanded) void bringPicture(artworkOptions(following, "large"));
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [following?.id, online, expanded]);
   const modalOpen = !!(
     sheetOpen ||
     expanded
@@ -1966,7 +1993,7 @@ export default function App() {
         {!online && (
           <div className="offline-note">
             <WifiOff size={16} />
-            Sin conexión · Tu biblioteca descargada sigue aquí
+            {current?.reserve ? "Sin conexión · Suena tu música guardada" : "Sin conexión · Tu biblioteca descargada sigue aquí"}
           </div>
         )}
         {state.carMode && (
@@ -2608,6 +2635,7 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              <PlayerVideoSetting />
               <div className="setting-label">
                 <Moon size={21} />
                 <div>
@@ -2640,6 +2668,10 @@ export default function App() {
                   }}
                 />
               </label>
+              <Fold icon={<WifiOff size={21} />} title="Sin conexión" hint="Seguir sin señal y descargas inteligentes">
+                <OfflineMusicSetting notify={notify} />
+                <SmartDownloadsSetting notify={notify} />
+              </Fold>
               <Fold icon={<Mic size={21} />} title="Voz y permisos" hint="Control por voz, reconocimiento y micrófono">
               <button
                 className="setting-label setting-button"
@@ -2655,7 +2687,6 @@ export default function App() {
               </button>
               <WakeWordSetting notify={notify} />
               <VoiceExtrasSetting notify={notify} />
-              <SmartDownloadsSetting notify={notify} />
               <GuestModeSetting notify={notify} />
               <button
                 className="setting-label setting-button"
@@ -2726,7 +2757,7 @@ export default function App() {
                 <Lightbulb size={21} />
                 <div>
                   <strong>Cómo usar lo nuevo</strong>
-                  <p>Tu inicio, la letra, la cola y el visualizador</p>
+                  <p>Video de fondo y música sin señal</p>
                 </div>
                 <ChevronRight size={18} />
               </button>
@@ -2937,7 +2968,8 @@ export default function App() {
           ))}
         </nav>
       </div>
-      <PlayerLayer open={expanded && !!current} onDismiss={() => setExpanded(false)} riseRef={playerRise}>
+      <PlayerLayer open={expanded && !!current} onDismiss={() => setExpanded(false)} riseRef={playerRise}
+        clip={{ track: jamWait ? undefined : current, playing: state.playing && !state.loading, covered: lyricsOpen || sheetOpen, direction: coverDirection, x: coverX }}>
         {current && (
           <>
             <PlayerBackdrop url={currentArtwork} />
@@ -2956,9 +2988,10 @@ export default function App() {
                 <ChevronDown />
               </button>
               {/* Pull handle: the whole panel follows a downward drag from here (PlayerLayer). */}
-              <div className={"player-dismiss-grip compact" + (!jam && current.source === "spotify" && !state.deviceName.includes("MURMUR") ? " long-label" : "")} aria-label={jam ? "JAM, " + JAM_STATUS[jam.status] : "Reproduciendo desde " + (current.source === "youtube" ? "YouTube" : "Spotify")}>
+              <div className={"player-dismiss-grip compact" + (!jam && online && !current.reserve && current.source === "spotify" && !state.deviceName.includes("MURMUR") ? " long-label" : "")} aria-label={jam ? "JAM, " + JAM_STATUS[jam.status] : "Reproduciendo desde " + (current.reserve || !online ? "tu teléfono" : current.source === "youtube" ? "YouTube" : "Spotify")}>
                 <b className={jam ? "jam-top-label" : undefined}>
-                  {jam ? <span className={"jam-live" + (jam.status === "live" ? "" : " waiting")} role="status"><i /> JAM · {JAM_STATUS[jam.status]}</span> : current.source === "youtube"
+                  {jam ? <span className={"jam-live" + (jam.status === "live" ? "" : " waiting")} role="status"><i /> JAM · {JAM_STATUS[jam.status]}</span> : !online
+                    ? "Sin señal" : current.reserve ? "Guardada" : current.source === "youtube"
                     ? "YouTube"
                     : state.deviceName.includes("MURMUR")
                       ? "Spotify"
@@ -2997,6 +3030,7 @@ export default function App() {
               <div className="player-now">
               <motion.div
                 className="cover-swipe"
+                style={{ x: coverX }}
                 drag={reduced ? false : "x"}
                 dragDirectionLock
                 dragConstraints={{ left: 0, right: 0 }}
@@ -3206,6 +3240,7 @@ export default function App() {
               )}
               {!jamWait && <LyricsCard
                 look={lyricsState}
+                offline={!online}
                 position={state.position}
                 tone={tone}
                 onExpand={() => { haptic(); setLyricsOpen(true); }}
@@ -3291,6 +3326,7 @@ export default function App() {
             key="lyrics-screen"
             track={current}
             look={lyricsState}
+            offline={!online}
             position={state.position}
             duration={length}
             playing={state.playing && !state.loading}

@@ -14,11 +14,13 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.MediaLibraryService
@@ -57,6 +59,26 @@ class HybridMediaService : MediaLibraryService() {
         /** A parked preload must still be at its start; beyond this it is rewound before use. */
         const val PRELOAD_START_TOLERANCE_MS = 400L
         const val METERED_PRELOAD_AFTER_MS = 12_000L
+        /** On mobile data a song is brought whole once it is clear it was not a passing tap. */
+        const val METERED_WHOLE_AFTER_MS = 5_000L
+        const val METERED_NEXT_WHOLE_MS = 60_000L
+        /** A connection that is gone this long is gone, not changing from Wi-Fi to mobile data. */
+        const val OFFLINE_SURE_MS = 2_000L
+        /** Nothing sounds and the connection was already known to be gone: there is nothing to wait for. */
+        const val OFFLINE_QUIET_MS = 700L
+        /** The network says it is there, but this song did not come. */
+        const val UNREACHABLE_MS = 5_000L
+        /** A song that was sounding and ran out of data: nothing arrived for all the time it had loaded ahead. */
+        const val RAN_DRY_MS = 4_000L
+        /** A signal that exists but brings nothing. */
+        const val DEAD_SIGNAL_MS = 15_000L
+        /** The next song has had this long to bring its first seconds. */
+        const val STARVED_MS = 8_000L
+        /** A song that is on the phone waits for no network: a busy phone may take a while to open it. */
+        const val KEPT_START_MS = 8_000L
+        const val COVER_BEFORE_MS = 40_000L
+        const val CUT_FADE_MS = 5_000L
+        const val SPOTIFY_STILL_MS = 4_000L
         /** True while MURMUR's own screen is visible; progress events to the WebView slow down otherwise. */
         @Volatile var uiVisible = true
         /** Music level while the person talks to MURMUR (about -26 dB): low enough for the recognizer, still continuous. */
@@ -172,6 +194,7 @@ class HybridMediaService : MediaLibraryService() {
     var sleepAtTrackEnd = false; private set
     private var ducking = false
     private val meters = mutableMapOf<ExoPlayer, Meter>()
+    private val loads = mutableMapOf<ExoPlayer, WholeSongLoadControl>()
     val visualPlaying get() = if (spotifyActive) spotifyIntegrated.playing else primaryPlayer.isPlaying
     /**
      * Whether music plays, readable from any thread ("Ok MURMUR" listens on its own thread; ExoPlayer
@@ -206,13 +229,18 @@ class HybridMediaService : MediaLibraryService() {
         engineFallbackFor = id
         // Never depend on the Spotify app: the web layer plays the same song from YouTube Music
         // through MURMUR's own engine (gapless, cache, visualizer, lock screen all keep working).
-        spotifyIntegrated.deactivate()
-        NativeEvents.emit("onSpotifyEngineError", JSObject().put("trackId", data.optString("id")).put("queueId", data.optString("queueId"))
+        val twin = { NativeEvents.emit("onSpotifyEngineError", JSObject().put("trackId", data.optString("id")).put("queueId", data.optString("queueId"))
             .put("code", "SPOTIFY_RETRY_YOUTUBE")
             // Only a route that can never work on this phone (no DRM, keys refused to librespot) is
             // remembered; a single song Spotify Web could not start plays its twin just this once.
-            .put("permanent", code != "playback_error").put("reason", code)
-            .put("message", "Spotify no pudo reproducir esta canción aquí. MURMUR toca la misma grabación desde YouTube Music."))
+            // Without signal every engine fails to start: that says nothing about the account.
+            .put("permanent", code != "playback_error" && NetworkState.online(this)).put("reason", code)
+            .put("message", "Spotify no pudo reproducir esta canción aquí. MURMUR toca la misma grabación desde YouTube Music.")) }
+        // Without signal the twin cannot be brought either: a song that is on the phone goes on.
+        val covered = reserveReady() && !NetworkState.online(this)
+        if (covered) cover(start = true, comeBack = true, otherwise = twin)
+        spotifyIntegrated.deactivate()
+        if (!covered) twin()
         return true
     }
     private val nativeIntegrated by integratedDelegate
@@ -323,6 +351,12 @@ class HybridMediaService : MediaLibraryService() {
     fun advanceNative() = advanceNative(ended = false)
     /** [ended]: the song finished by itself, so whatever happens next must not be silence. */
     private fun advanceNative(ended: Boolean) {
+        // Without signal, a song that is not on the phone would only bring silence.
+        if (reserveReady() && offlineForSure() && !nextIsWhole(upcoming.firstOrNull(), 0))
+            cover(start = true, comeBack = false) { advanceQueue(ended) }
+        else advanceQueue(ended)
+    }
+    private fun advanceQueue(ended: Boolean) {
         val next = upcoming.firstOrNull() ?: run {
             // Nothing handed over yet: the queue lives in the web layer, which also finds more music.
             if (NativeEvents.plugin != null) {
@@ -375,6 +409,8 @@ class HybridMediaService : MediaLibraryService() {
     private fun switchNative(target: JSONObject, forward: Boolean, ended: Boolean = false) {
         val ticket = PlaybackRequests.next()
         beginSelection(ticket)
+        // Going back waits for its answer first: if it cannot be brought, it comes again after the kept song.
+        switching = if (forward) ticket else -1L
         val from = entryIdentity(track)
         val key = entryIdentity(target)
         val spotify = target.optString("source") == "spotify"
@@ -459,16 +495,13 @@ class HybridMediaService : MediaLibraryService() {
             .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val sources = DefaultMediaSourceFactory(MediaCache.RoutingFactory(cached, upstream))
         val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(this).apply { setParameters(buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO,true)) }
-        // 45–90 s of audio: with 20 s left before asking for more, one connection that hung (20 s to
-        // connect, 35 s to answer) emptied the buffer and the music stopped. Now it always has time to
-        // fail, retry and go on unheard, and the radio still rests between bursts.
+        // At least 45–90 s of audio (with 20 s, one connection that hung emptied the buffer and the music
+        // stopped), and then the whole song: once it started, it ends even if the signal is gone.
         // 700 ms to start keeps a tap feeling immediate; 2 s after a stall avoids stutter loops.
-        val load = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBufferDurationsMs(45_000, 90_000, 700, 2_000)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+        val load = WholeSongLoadControl()
         return ExoPlayer.Builder(this, factory).setLoadControl(load).setLooper(Looper.getMainLooper()).setMediaSourceFactory(sources).setTrackSelector(selector).build().apply {
             meters[this] = meter
+            loads[this] = load
             setAudioAttributes(audioAttributes(), handleAudioFocus)
             // NETWORK also holds a Wi-Fi lock while playing, so streaming does not stall with the screen off.
             setHandleAudioBecomingNoisy(true); setWakeMode(C.WAKE_MODE_NETWORK)
@@ -477,6 +510,7 @@ class HybridMediaService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate(); instance = this; mode = getSharedPreferences("playback", 0).getString("mix_mode", "smooth") ?: "smooth"
         Loudness.init(this)
+        OpenConnections.watch(this)
         handler.post(loudnessSampler)
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("hybrid_playback", "Reproducción", NotificationManager.IMPORTANCE_LOW))
@@ -524,7 +558,9 @@ class HybridMediaService : MediaLibraryService() {
                 if (key?.keyCode in listOf(KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) { if (pressed) { presses++; handler.removeCallbacks(headset); handler.postDelayed(headset, 420) }; return true }
                 return super.onMediaButtonEvent(session, controllerInfo, intent)
             }
-        }).setSessionActivity(open).build()
+        }).setSessionActivity(open).setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(
+            DataSourceBitmapLoader.DEFAULT_EXECUTOR_SERVICE.get(), DefaultDataSource.Factory(this, OkHttpDataSource.Factory(Covers.client(this)))
+        ))).build()
         addSession(session!!)
         updateMediaButtons()
         handler.post(ticker)
@@ -540,13 +576,17 @@ class HybridMediaService : MediaLibraryService() {
             if (state == Player.STATE_ENDED && primaryPlayer.playWhenReady && fade == null && selectionPending == null) advanceAfterEnd()
         }
         override fun onPlayerError(error: PlaybackException) {
-            if (spotifyActive || selectionPending != null || recoveryPositionMs != null) return
+            // A song that breaks while it is being mixed out is already being replaced.
+            if (spotifyActive || selectionPending != null || recoveryPositionMs != null || fade != null) return
             // A paused song whose connection broke stays paused: recovering it here made it sound by
             // itself. The next press of play prepares it again (see onPlayWhenReadyChanged).
             if (!primaryPlayer.playWhenReady) return
             val request = PlaybackRequests.snapshot()
             val failed = track ?: return
             val identity = entryIdentity(failed)
+            // A kept copy that cannot be read is worth nothing: the song is brought again.
+            if (error.errorCode in 3_000..4_999 && primaryPlayer.currentMediaItem?.localConfiguration?.uri?.host == MediaCache.KEPT_HOST)
+                scope.launch(Dispatchers.IO) { MediaCache.forget(this@HybridMediaService, failed.optString("videoId")) }
             val http = generateSequence(error as Throwable?) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
             val position = primaryPlayer.currentPosition.coerceAtLeast(0)
             val networkFailure = error.errorCode in setOf(
@@ -674,6 +714,8 @@ class HybridMediaService : MediaLibraryService() {
         networkRoundAt = mark
         recoveryPositionMs = position
         waitingEpoch = if (refused) -1L else sourceEpoch
+        refusedEpoch = if (refused) sourceEpoch else -1L
+        if (!refused) unreachable = identity
         val ticket = sourceEpoch
         val current = { ticket == sourceEpoch && PlaybackRequests.isCurrent(request) && identity == entryIdentity(track) }
         val message = "Se interrumpió la conexión de audio. Revisa tu red y pulsa Reintentar."
@@ -699,7 +741,7 @@ class HybridMediaService : MediaLibraryService() {
                     if (waited >= NETWORK_WAIT_MS) { emitYouTubeError(data, "AUDIO_NETWORK", message); return@launch }
                     if (!told && waited >= 4_000) {
                         told = true
-                        NativeEvents.emit("onPlaybackNotice", JSObject().put("message", "Se fue la señal. La canción sigue donde iba en cuanto vuelva."))
+                        NativeEvents.emit("onPlaybackNotice", JSObject().put("kind", "info").put("message", "Se fue la señal. La canción sigue donde iba en cuanto vuelva."))
                     }
                     if (!NetworkState.online(this@HybridMediaService)) { pause = 1_000; continue }
                     try {
@@ -762,15 +804,9 @@ class HybridMediaService : MediaLibraryService() {
     private fun item(url: String, data: JSONObject, mime: String? = null) = MediaItem.Builder().setUri(url).setMimeType(mime).setMediaId(data.optString("id"))
         .setCustomCacheKey(MediaCache.key(url, data.optString("videoId"))).setMediaMetadata(MediaMetadata.Builder().setTitle(data.optString("title")).setArtist(data.optString("artist")).setCover(data).build()).build()
     fun play(url: String, data: JSONObject) = playSources(listOf(PlaybackSource(url)), data)
-    private fun sourcesFor(data:JSONObject):List<PlaybackSource> {
-        val local=data.optString("offlinePath")
-        if(local.isNotBlank()) {
-            val file=java.io.File(local)
-            val root=java.io.File(filesDir,"offline_tracks").canonicalPath+java.io.File.separator
-            if(file.canonicalPath.startsWith(root) && file.isFile)return listOf(PlaybackSource(file.absolutePath))
-        }
-        return NativeNetwork.resolveAudio(data.getString("videoId")).sources
-    }
+    /** A download or a whole copy kept while listening goes first: it opens at once and needs no signal. */
+    private fun sourcesFor(data: JSONObject): List<PlaybackSource> = OfflineReserve.source(this, data)?.let { listOf(it) }
+        ?: NativeNetwork.resolveAudio(data.getString("videoId")).sources
     fun playSources(sources: List<PlaybackSource>, data: JSONObject, recovery:Boolean=false,rememberTrack:Boolean=true,startPosition:Long=0) {
         if(!recovery&&rememberTrack)remember(data)
         volumeFade?.cancel()
@@ -916,6 +952,7 @@ class HybridMediaService : MediaLibraryService() {
     }
 
     fun pausePlayback() {
+        covering?.cancel()
         endCarry()
         sourceEpoch++
         recoveryPositionMs = null
@@ -996,7 +1033,7 @@ class HybridMediaService : MediaLibraryService() {
     private fun spotifyTrackEnded() { if (!finishSleepAtTrackEnd()) advanceNative(ended = true) }
     private fun advanceAfterEnd() {
         if (finishSleepAtTrackEnd()) return
-        if (upcoming.isNotEmpty()) advanceNative(ended = true) else emitEnded()
+        if (upcoming.isNotEmpty() || reserveReady() && offlineForSure()) advanceNative(ended = true) else emitEnded()
     }
 
     fun manualMix() {
@@ -1056,7 +1093,7 @@ class HybridMediaService : MediaLibraryService() {
             while (isActive) {
                 if (incoming.playbackState != Player.STATE_READY || !outgoing.playWhenReady) {
                     cancelOverlap()
-                    if (outgoing.playWhenReady && outgoing.playbackState == Player.STATE_ENDED) advanceAfterEnd()
+                    if (outgoing.playWhenReady && (outgoing.playbackState == Player.STATE_ENDED || outgoing.playerError != null)) advanceAfterEnd()
                     return@launch
                 }
                 val fraction = ((android.os.SystemClock.elapsedRealtime() - started).toDouble() / duration).coerceIn(0.0, 1.0)
@@ -1183,7 +1220,8 @@ class HybridMediaService : MediaLibraryService() {
     private var lastProgress = ""
     /** Something time-critical is happening: transitions, preloads and fades need the fast tick. */
     private val busy get() = (!spotifyActive && (primaryPlayer.isPlaying || youtubeLoading)) ||
-        (spotifyActive && spotifyIntegrated.playing) || fade != null || preparing?.isActive == true
+        (spotifyActive && (spotifyIntegrated.playing || spotifyIntegrated.loading)) || fade != null || preparing?.isActive == true ||
+        selectionPending != null || covering?.isActive == true
     /**
      * Measures a song YouTube gave no level for: the tapped RMS (before the player's volume and the
      * enhancer) over its first seconds, ignoring silence. At 25 s of sound the level is applied, eased
@@ -1268,6 +1306,259 @@ class HybridMediaService : MediaLibraryService() {
         pocketWatched = wanted
         if (wanted) PocketGuard.watch(this) else PocketGuard.unwatch(this)
     }
+    // ---------- Music without signal ----------
+    /** When the phone lost its connection (0: it has one), looked at once a second. */
+    private var offlineSince = 0L
+    private var networkSeenAt = 0L
+    /** The signal is back and the kept song that waits is still to be taken out. */
+    private var signalBack = false
+    private var silentSince = 0L
+    /** The request that silence belongs to: each song that is asked for gets its own time to open. */
+    private var silentFor = -1L
+    private var spotifyAt = -1L
+    private var spotifyMovedAt = 0L
+    /** The next song, known to be whole on the phone. */
+    private var keptNext: String? = null
+    /** The next song, which the network did not bring. */
+    private var unreachable: String? = null
+    /** The next song, which asks for data that does not arrive, and since when. */
+    private var starving: String? = null
+    private var starvingSince = 0L
+    /** Where the song in play was last heard. */
+    private var heardOf: String? = null
+    private var heardAt = 0L
+    private var covering: Job? = null
+    private var coverRetryAt = 0L
+    private var reserveTold = false
+    private var refusedEpoch = -1L
+    /** The last change of song started here; what the listener picks on screen is covered by the web layer. */
+    private var switching = -1L
+
+    private fun reserveReady() = !OfflineReserve.held && !sleepAtTrackEnd && OfflineReserve.enabled(this)
+
+    /** The screen put a kept song in the place of the chosen one, and says so itself. */
+    fun reserveGiven() { reserveTold = true }
+    private fun offlineForSure() = offlineSince > 0L && android.os.SystemClock.elapsedRealtime() - offlineSince >= OFFLINE_SURE_MS
+    private fun currentIsWhole(duration: Long) = MediaCache.onThePhone(primaryPlayer.currentMediaItem?.localConfiguration?.uri) ||
+        duration > 0 && primaryPlayer.bufferedPosition >= duration - 1_000
+
+    /** [left]: what remains of the song in play, for a next song chained to it in the same player. */
+    private fun nextIsWhole(next: JSONObject?, left: Long): Boolean {
+        val identity = entryIdentity(next ?: return false)
+        if (identity == keptNext) return true
+        if (next.optString("source") == "spotify") return false
+        if (OfflineReserve.localFile(this, next.optString("offlinePath")) != null) return true
+        if (nextTrack != null && identity == entryIdentity(nextTrack)) {
+            val length = secondaryPlayer.duration
+            return MediaCache.onThePhone(secondaryPlayer.currentMediaItem?.localConfiguration?.uri) ||
+                length > 0 && secondaryPlayer.bufferedPosition >= length - 1_000
+        }
+        val chained = primaryPlayer.currentMediaItemIndex + 1
+        if (chainedTrack != null && identity == entryIdentity(chainedTrack) && primaryPlayer.mediaItemCount > chained) {
+            if (MediaCache.onThePhone(primaryPlayer.getMediaItemAt(chained).localConfiguration?.uri)) return true
+            val length = (next.optDouble("duration", 0.0) * 1000).toLong()
+            return length > 0 && primaryPlayer.totalBufferedDuration >= left + length - 2_000
+        }
+        return false
+    }
+
+    /**
+     * The phone says it has a network, but the next song has been asking for its first seconds in vain.
+     * Only from the moment the one in play is [whole]: before that a slow network has not got to the
+     * next one, and the player does not even ask for a song chained to this one.
+     */
+    private fun starved(next: JSONObject?, whole: Boolean, left: Long, now: Long): Boolean {
+        val identity = entryIdentity(next)
+        val waiting = whole && next != null && when {
+            pendingTrack === next -> true
+            nextTrack != null && identity == entryIdentity(nextTrack) -> secondaryPlayer.playbackState == Player.STATE_BUFFERING
+            chainedTrack != null && identity == entryIdentity(chainedTrack) ->
+                loads[primaryPlayer]?.nextWhole == true && primaryPlayer.totalBufferedDuration <= left + 500
+            else -> false
+        }
+        if (!waiting) starving = null
+        else if (starving != identity) { starving = identity; starvingSince = now }
+        return waiting && now - starvingSince >= STARVED_MS
+    }
+
+    /** Where the listener was last seen, and where the listening began: at the start or after a jump. */
+    private var pacedAt = 0L
+    private var settledFrom = 0L
+
+    /** First the song in play to its last second, then the next one; mobile data waits a little for each. */
+    private fun paceDownloads(position: Long, duration: Long) {
+        val metered = meteredNetwork()
+        val at = if (spotifyActive) spotifyIntegrated.positionMs else position
+        if (at < pacedAt || at > pacedAt + 4_000) settledFrom = at
+        pacedAt = at
+        loads.values.forEach { it.sparing = metered }
+        loads[primaryPlayer]?.whole = !metered || at - settledFrom >= METERED_WHOLE_AFTER_MS
+        val half = if (duration > 0) duration / 2 else METERED_NEXT_WHOLE_MS
+        val next = (spotifyActive || currentIsWhole(duration)) && (!metered || at >= minOf(METERED_NEXT_WHOLE_MS, half))
+        loads[primaryPlayer]?.nextWhole = next
+        loads[secondaryPlayer]?.whole = next
+    }
+
+    /** Since when nothing sounds although it should (0: all is well). */
+    private fun silence(now: Long, sure: Boolean): Long {
+        if (spotifyActive) {
+            val at = spotifyIntegrated.positionMs
+            if (at != spotifyAt || !spotifyIntegrated.playing) { spotifyAt = at; spotifyMovedAt = now }
+            // Spotify keeps saying «playing» when its data runs out: the clock that stands still tells.
+            if (sure && spotifyIntegrated.playing && now - spotifyMovedAt >= SPOTIFY_STILL_MS) return spotifyMovedAt
+        } else spotifyAt = -1L
+        val quiet = when {
+            selectionPending != null -> selectionPending == switching && !(if (spotifyActive) spotifyIntegrated.playing else primaryPlayer.isPlaying)
+            spotifyActive -> spotifyIntegrated.loading
+            else -> youtubeLoading && !(recoveryPositionMs != null && refusedEpoch == sourceEpoch)
+        }
+        val asked = PlaybackRequests.snapshot()
+        silentSince = if (!quiet) 0L else if (silentSince == 0L || asked != silentFor) now else silentSince
+        silentFor = asked
+        return silentSince
+    }
+
+    /**
+     * The music never stops for lack of signal: a song that is on the phone follows when the next one
+     * cannot be brought, and replaces the one in play if that was cut.
+     */
+    private fun keepPlaying(now: Long, position: Long, duration: Long) {
+        if (now - networkSeenAt >= 1_000) {
+            networkSeenAt = now
+            if (!NetworkState.online(this)) { if (offlineSince == 0L) offlineSince = now; signalBack = false }
+            else {
+                if (offlineSince > 0L) {
+                    offlineSince = 0L; signalBack = true
+                    // What failed without a signal says nothing of this network: the next song is asked for right away.
+                    unreachable = null; starving = null; preloadRetryAt = 0L
+                }
+                if (signalBack) signalBack = !uncover(position, duration)
+            }
+        }
+        val sure = offlineForSure()
+        if (!spotifyActive && primaryPlayer.isPlaying) { heardOf = entryIdentity(track); heardAt = position }
+        val quietSince = silence(now, sure)
+        // Said once: the kept song that waits or plays is still the same cut, whoever put it there.
+        if (track?.optBoolean("reserve") == true) reserveTold = true
+        else if (offlineSince == 0L && quietSince == 0L && upcoming.none { it.optBoolean("reserve") }) reserveTold = false
+        if (covering?.isActive == true || now < coverRetryAt || !reserveReady()) return
+        if (quietSince > 0L) {
+            val identity = entryIdentity(track)
+            val opening = if (selectionPending != null) keptNext != null && keptNext == entryIdentity(upcoming.firstOrNull())
+                else !spotifyActive && recoveryPositionMs == null && MediaCache.onThePhone(primaryPlayer.currentMediaItem?.localConfiguration?.uri)
+            val limit = when {
+                opening -> KEPT_START_MS
+                sure -> if (spotifyActive) OFFLINE_SURE_MS else OFFLINE_QUIET_MS
+                spotifyActive || selectionPending != null -> DEAD_SIGNAL_MS
+                // Not a jump to a part that was not loaded: it stopped right where it was sounding.
+                heardOf == identity && position > 5_000 && position - heardAt in 0..2_000 -> RAN_DRY_MS
+                unreachable != null && unreachable == identity -> UNREACHABLE_MS
+                else -> DEAD_SIGNAL_MS
+            }
+            // What the listener skipped does not come back.
+            if (now - quietSince >= limit) cover(start = true, comeBack = selectionPending == null)
+            return
+        }
+        val next = upcoming.firstOrNull()
+        if (spotifyActive) {
+            // Nobody knows how much of a Spotify song is already here: the kept one waits ready from now on.
+            if (sure && spotifyIntegrated.playing && !nextIsWhole(next, 0)) cover(start = false, comeBack = false)
+            return
+        }
+        if (!primaryPlayer.isPlaying || selectionPending != null || fade != null || duration <= 0) return
+        val whole = currentIsWhole(duration)
+        val left = (if (whole) duration else minOf(duration, primaryPlayer.bufferedPosition)) - position
+        if (nextIsWhole(next, left)) {
+            if (!sure || whole) return
+            // The song in play will be cut and a kept one is ready: a mix instead of a silence.
+            if (chainedTrack != null && left <= COVER_BEFORE_MS) clearChain()
+            else if (left <= CUT_FADE_MS && startOverlap(left.coerceAtLeast(800L), force = true) && position < duration / 2) againLater()
+            return
+        }
+        // With a network, a song that is still on its way is not about to be cut.
+        val stuck = starved(next, whole, left, now) || whole && unreachable != null && unreachable == entryIdentity(next)
+        if (sure && left <= COVER_BEFORE_MS || stuck && left < 12_000) cover(start = false, comeBack = false)
+    }
+
+    private fun secondChance(data: JSONObject) = JSONObject(data.toString()).put("queueId", "again-${java.util.UUID.randomUUID()}")
+    /** A song cut before its half comes back after the kept one. */
+    private fun againLater() {
+        val kept = upcoming.firstOrNull() ?: return
+        val copy = secondChance(track?.takeIf { !it.optBoolean("reserve") } ?: return)
+        upcoming.add(1, copy)
+        announceQueue(kept, listOf(copy), emptyList(), start = false)
+    }
+    private fun announceQueue(after: JSONObject?, add: List<JSONObject>, remove: List<String>, start: Boolean) =
+        NativeEvents.emit("onQueueCovered", JSObject().put("afterQueueId", after?.optString("queueId").orEmpty())
+            .put("afterId", after?.optString("id").orEmpty()).put("add", org.json.JSONArray(add))
+            .put("remove", org.json.JSONArray(remove)).put("start", start))
+
+    /**
+     * The signal came back before the kept song started: what was waiting plays as planned.
+     * False in the middle of a change of song, or too close to the end: to be asked again.
+     */
+    private fun uncover(position: Long, duration: Long): Boolean {
+        if (covering?.isActive == true) return false
+        val kept = upcoming.filter { it.optBoolean("reserve") }.map { it.optString("queueId") }
+        if (kept.isEmpty()) return true
+        if (fade != null || selectionPending != null) return false
+        if (!spotifyActive && duration > 0 && duration - position < 15_000) return false
+        keptNext = null
+        setUpcoming(upcoming.filterNot { it.optBoolean("reserve") })
+        announceQueue(track, emptyList(), kept, start = false)
+        return true
+    }
+
+    /**
+     * Puts a song that is on the phone right after the one in play. [start]: it plays now, nothing else
+     * sounds. [comeBack]: the song that was cut waits after it. [otherwise]: nothing is kept on this phone.
+     */
+    private fun cover(start: Boolean, comeBack: Boolean, otherwise: () -> Unit = {}) {
+        covering?.cancel()
+        // It is the network that brings nothing, not the signal that was away: this one stays.
+        if (offlineSince == 0L) signalBack = false
+        val ticket = PlaybackRequests.snapshot()
+        val current = track
+        val identity = entryIdentity(current)
+        val waiting = upcoming.toList()
+        val recent = (played.toList() + listOfNotNull(current)).flatMap { listOf(it.optString("id"), it.optString("videoId")) }.filter { it.isNotBlank() }
+        val at = if (spotifyActive) spotifyIntegrated.positionMs else youtubePositionMs
+        val length = ((current?.optDouble("duration", 0.0) ?: 0.0) * 1000).toLong()
+        covering = scope.launch {
+            // Nothing sounds, so nothing else keeps a phone in a pocket awake.
+            val awake = if (!start) null else runCatching { getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "murmur:cover").apply { acquire(20_000) } }.getOrNull()
+            try {
+                val choice = withContext(Dispatchers.IO) { OfflineReserve.choose(this@HybridMediaService, waiting, recent) }
+                if (!PlaybackRequests.isCurrent(ticket) || identity != entryIdentity(track)) return@launch
+                if (choice == null || choice.moved && upcoming.none { entryIdentity(it) == entryIdentity(choice.track) }) {
+                    coverRetryAt = android.os.SystemClock.elapsedRealtime() + 15_000
+                    otherwise()
+                    return@launch
+                }
+                val kept = if (choice.moved) choice.track else JSONObject(choice.track.toString())
+                    .put("queueId", "kept-${java.util.UUID.randomUUID()}").put("reserve", true).put("platformSet", true)
+                val key = entryIdentity(kept)
+                val copy = current?.takeIf { comeBack && !it.optBoolean("reserve") && length > 0 && at < length / 2 }?.let(::secondChance)
+                val asPlanned = copy == null && key == entryIdentity(upcoming.firstOrNull())
+                keptNext = key
+                preloadRetryAt = 0L
+                if (!asPlanned) {
+                    val gone = upcoming.filter { it.optBoolean("reserve") || entryIdentity(it) == key }.map { it.optString("queueId") }
+                    setUpcoming(listOfNotNull(kept, copy) + upcoming.filter { entryIdentity(it) != key && !it.optBoolean("reserve") })
+                    announceQueue(current, listOfNotNull(kept, copy), gone, start)
+                }
+                if (!reserveTold && (start || !asPlanned)) {
+                    reserveTold = true
+                    NativeEvents.emit("onPlaybackNotice", JSObject().put("kind", "info").put("message",
+                        if (offlineSince > 0L) "Sin señal: sigue tu música guardada." else "La conexión no responde: sigue tu música guardada."))
+                }
+                if (offlineSince == 0L) OpenConnections.drop(inUse = false)
+                if (start) switchNative(kept, forward = true, ended = true)
+            } finally { runCatching { if (awake?.isHeld == true) awake.release() } }
+        }
+    }
+
     private val ticker = object : Runnable {
         override fun run() {
             if (::primaryPlayer.isInitialized) {
@@ -1285,20 +1576,27 @@ class HybridMediaService : MediaLibraryService() {
                     NativeEvents.emit("onPlaybackProgress", JSObject().put("trackId",track?.optString("id")).put("queueId",track?.optString("queueId")).put("positionMs", position).put("durationMs", duration))
                 }
                 if (!spotifyActive && primaryPlayer.isPlaying) YouTubeListening.tick(this@HybridMediaService, track, position)
-                val remaining = duration - position; val next = upcoming.firstOrNull()
                 val now = android.os.SystemClock.elapsedRealtime()
+                paceDownloads(position, duration)
+                keepPlaying(now, position, duration)
+                val remaining = duration - position; val next = upcoming.firstOrNull()
                 if ((primaryPlayer.isPlaying && !spotifyActive || spotifyActive && spotifyIntegrated.playing) &&
                     selectionPending == null && next?.optString("source") == "youtube" &&
                     nextTrack == null && pendingTrack == null && chainedTrack == null && fade == null && now >= preloadRetryAt &&
-                    (!meteredNetwork() || position >= METERED_PRELOAD_AFTER_MS || remaining in 1..90_000)) {
+                    (!meteredNetwork() || position >= METERED_PRELOAD_AFTER_MS || remaining in 1..90_000 || keptNext == entryIdentity(next))) {
                     pendingTrack = next
+                    Covers.bring(this@HybridMediaService, next)
                     preparing = scope.launch {
                         try {
                             val source = withContext(Dispatchers.IO) { sourcesFor(next).first() }
                             if (pendingTrack === next && entryIdentity(upcoming.firstOrNull()) == entryIdentity(next)) {
-                                if (!spotifyActive && wantsGapless(track, next)) chainNext(source, next) else preloadSource(source, next)
+                                // A song about to be cut is left with a mix, and only the other player can mix.
+                                if (!spotifyActive && wantsGapless(track, next) && (offlineSince == 0L || currentIsWhole(primaryPlayer.duration))) chainNext(source, next)
+                                else preloadSource(source, next)
+                                unreachable = null
                             }
                         } catch (failure: Exception) {
+                            if ((failure as? ProviderFailure)?.code == "AUDIO_NETWORK") unreachable = entryIdentity(next)
                             if (failure !is CancellationException) preloadRetryAt = android.os.SystemClock.elapsedRealtime() + 8_000
                         } finally {
                             if (pendingTrack === next) pendingTrack = null
@@ -1307,7 +1605,13 @@ class HybridMediaService : MediaLibraryService() {
                 }
                 if (nextTrack != null && secondaryPlayer.playerError != null && fade == null) {
                     // The cached link is what failed; the retry must resolve a fresh one.
-                    nextTrack?.optString("videoId")?.takeIf { it.isNotBlank() }?.let(NativeNetwork::forget)
+                    nextTrack?.optString("videoId")?.takeIf { it.isNotBlank() }?.let { id ->
+                        NativeNetwork.forget(id)
+                        if (secondaryPlayer.currentMediaItem?.localConfiguration?.uri?.host == MediaCache.KEPT_HOST)
+                            scope.launch(Dispatchers.IO) { MediaCache.forget(this@HybridMediaService, id) }
+                    }
+                    unreachable = entryIdentity(nextTrack)
+                    keptNext = null
                     nextTrack = null
                     secondaryPlayer.clearMediaItems()
                     preloadRetryAt = now + 8_000

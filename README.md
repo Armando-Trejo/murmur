@@ -42,9 +42,11 @@ MURMUR junta en una sola app la música que tienes en **Spotify** y en **YouTube
 - **JAM desde cualquier lugar.** Tus amigos abren un enlace o escanean un QR, sin instalar nada y sin estar en tu Wi‑Fi. Ven la carátula y la letra, añaden canciones (también pegando un enlace de Spotify o YouTube) y guardan las que les gusten. Lo que pongan no cambia tus recomendaciones, salvo que tú le des ♥.
 - **Compartir.** Manda el enlace de la canción de YouTube Music o de Spotify, según dónde esté.
 - **La música no se detiene.** Después de una canción suelta vienen otras afines a ese artista y a tu gusto, distintas cada vez, y la cola se rellena sola.
+- **Sin señal, sin cortes.** La canción que ya empezó se baja completa y la siguiente también. Si te quedas sin conexión, sigue lo que más escuchas y ya está en tu teléfono; cuando vuelve la señal, tu cola continúa donde iba.
 - **Voz «Ok MURMUR».** Pide una canción, un artista o un mix sin tocar la pantalla. Entiende pedidos vagos como YouTube: «iwachu» es «Chop Suey!».
 - **Android Auto.** Tu biblioteca y tus mixes en la pantalla del coche.
 - **Letra y cola al deslizar.** Baja en el reproductor y ahí están; la línea que suena se ilumina. Toca la letra para verla completa.
+- **Video de fondo.** Un fragmento del video de la canción, en loop y sin sonido, en el reproductor. Tú eliges: siempre, solo con Wi‑Fi o nunca.
 - **Pantalla musical.** Con el teléfono bloqueado, luz con los colores de la portada que responde a cada golpe de la canción.
 - **Widget.** Controla lo que suena desde la pantalla de inicio.
 - **Descarga playlists, álbumes y canciones.** Toca Descargar y escúchalos sin conexión, también los de Spotify. Lo que falta sigue solo al volver la señal.

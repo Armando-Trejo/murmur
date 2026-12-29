@@ -19,7 +19,7 @@ export function SmartDownloadsSetting({ notify }: { notify: (message: string, ki
       <DownloadCloud size={20} />
       <span>
         Descargas inteligentes
-        <small>Tus {SMART_LIMIT} canciones más escuchadas, guardadas solo con Wi-Fi para sonar sin conexión y sin gastar datos.</small>
+        <small>Con Wi-Fi se guardan tus {SMART_LIMIT} canciones más escuchadas, para oírlas sin conexión y sin gastar datos.</small>
       </span>
       <input type="checkbox" checked={enabled} onChange={(e) => void change(e.target.checked)} />
     </label>

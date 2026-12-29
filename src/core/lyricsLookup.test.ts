@@ -74,4 +74,17 @@ describe("lyrics lookup", () => {
     mocks.youtubeLyrics.mockRejectedValue(new Error("offline"));
     await expect(getLyrics(track("Sin red", "Nadie"))).rejects.toThrow(/conectar/);
   });
+
+  it("without a signal shows the lyrics already on the phone and does not wait for the others", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url.includes("/api/get")
+      ? { trackName: "Afuera", artistName: "Caifanes", syncedLyrics: "[00:05.00]Hola" } : []), { status: 200 })));
+    await getLyrics(track("Afuera", "Caifanes"));
+    const asked = vi.fn();
+    vi.stubGlobal("fetch", asked);
+    vi.stubGlobal("navigator", { onLine: false });
+    expect((await getLyrics(track("Afuera", "Caifanes"))).timed).toEqual([{ time: 5, text: "Hola" }]);
+    await expect(getLyrics(track("Rara", "Banda"))).rejects.toThrow(/señal/);
+    expect(asked).not.toHaveBeenCalled();
+    expect(mocks.youtubeLyrics).not.toHaveBeenCalled();
+  });
 });

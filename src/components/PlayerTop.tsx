@@ -7,8 +7,8 @@ import { Cover } from "./Cover";
 import { MarqueeTitle } from "./MarqueeTitle";
 
 /**
- * The player's header. It stays on top while scrolling to the lyrics and the queue; once the controls have
- * left the screen it turns into the song (cover, title) with its play button, so neither is ever far away.
+ * The player's header. It stays on top while scrolling to the lyrics and the queue; once the row of controls is
+ * halfway under it, it turns into the song (cover, title) with its own play button and the row fades out whole.
  */
 export function PlayerTop({ track, playing, loading, disabled, onToggle, children }: {
   track: QueueItem;
@@ -23,19 +23,34 @@ export function PlayerTop({ track, playing, loading, disabled, onToggle, childre
   const [away, setAway] = useState(false);
   const reduced = useReducedMotion();
   useEffect(() => {
-    const root = bar.current?.closest(".expanded-player");
-    const controls = root?.querySelector(".transport");
-    if (!root || !controls) return;
-    const watch = new IntersectionObserver(([entry]) => {
-      // Only when they left over the top edge, not while the player is still rising from below.
-      setAway(!entry.isIntersecting && entry.boundingClientRect.bottom < (entry.rootBounds?.top ?? 0) + 80);
-    }, { root, rootMargin: "-64px 0px 0px 0px" });
-    watch.observe(controls);
+    const header = bar.current;
+    const root = header?.closest(".expanded-player");
+    const play = root?.querySelector(".play-main");
+    if (!header || !root || !play) return;
+    let covered = -1;
+    let watch: IntersectionObserver | undefined;
+    const measure = () => {
+      const bottom = Math.round((parseFloat(getComputedStyle(header).top) || 0) + header.offsetHeight);
+      if (bottom === covered) return;
+      covered = bottom;
+      watch?.disconnect();
+      watch = new IntersectionObserver((crossings) => {
+        // A busy phone tells several crossings at once: only the last one is where the button is now.
+        const entry = crossings[crossings.length - 1];
+        // Only over the top edge: on a short screen it may also start below the fold.
+        setAway(entry.intersectionRatio < 0.5 && entry.boundingClientRect.top < (entry.rootBounds?.top ?? bottom));
+      }, { root, rootMargin: `-${bottom}px 0px 0px 0px`, threshold: [0, 0.5, 1] });
+      watch.observe(play);
+    };
+    measure();
+    // A foldable changes size with the player open.
+    const sized = new ResizeObserver(measure);
+    sized.observe(root);
     // On wide screens the controls never leave: the header only needs its background once something passes under it.
     const scrolled = () => bar.current?.toggleAttribute("data-scrolled", root.scrollTop > 24);
     scrolled();
     root.addEventListener("scroll", scrolled, { passive: true });
-    return () => { watch.disconnect(); root.removeEventListener("scroll", scrolled); };
+    return () => { watch?.disconnect(); sized.disconnect(); root.removeEventListener("scroll", scrolled); };
   }, []);
   return (
     <div className="player-top" ref={bar} data-compact={away || undefined}>

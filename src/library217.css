@@ -136,7 +136,9 @@
   white-space: nowrap;
   transition: transform 170ms cubic-bezier(0.2, 0.9, 0.3, 1), background-color 200ms ease, border-color 200ms ease;
 }
-.sort-chip > .icon-button:hover { background: #1d1c23; }
+@media (hover: hover) {
+  .sort-chip > .icon-button:hover { background: #1d1c23; }
+}
 .sort-chip > .icon-button:active { transform: scale(0.96); }
 .sort-chip > .icon-button[aria-expanded="true"] { border-color: rgba(var(--brand-rgb), 0.55); }
 .sort-chip > .icon-button > svg:first-child { color: var(--brand-readable); }

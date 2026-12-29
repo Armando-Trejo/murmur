@@ -8,7 +8,7 @@ import type { QueueItem } from "./types";
  * not only from its first artists.
  */
 export async function magicPicks(queue: QueueItem[], current: QueueItem | undefined, count: number): Promise<QueueItem[]> {
-  const chosen = queue.filter((t) => !t.smart && !t.continuation);
+  const chosen = queue.filter((t) => !t.smart && !t.continuation && !t.reserve);
   const random = () => chosen[Math.floor(Math.random() * chosen.length)];
   const used = new Set(queue.map(songKey));
   const picks: QueueItem[] = [];

@@ -46,8 +46,9 @@ summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 4px;
 }
-button:hover:not(:disabled) {
-  filter: brightness(1.12);
+/* Only with a pointer: on a touch screen the last button touched would stay lit. */
+@media (hover: hover) {
+  button:hover:not(:disabled) { filter: brightness(1.12); }
 }
 input {
   min-width: 0;
@@ -113,8 +114,8 @@ small {
   flex-shrink: 0;
   border-radius: 50%;
 }
-.icon-button:hover {
-  background: rgba(255, 255, 255, 0.04);
+@media (hover: hover) {
+  .icon-button:hover { background: rgba(255, 255, 255, 0.04); }
 }
 .button {
   display: inline-flex;

@@ -34,6 +34,8 @@ class NextSongFailsTest {
         try {
             controller.get().playSources(listOf(PlaybackSource("https://127.0.0.1:1/a")), song("A"))
             controller.get().setUpcoming(listOf(song("B"), song("C"), song("D")))
+            // A song in play has already opened the store; these short waits do not count that first time.
+            MediaCache.complete(controller.get(), "AAAAAAAAAAA")
             body(controller.get())
         } finally { controller.destroy() }
     }

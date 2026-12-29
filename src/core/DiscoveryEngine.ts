@@ -28,16 +28,17 @@ export async function recordListening(
   const existing = await db.tracks.get(track.id);
   // The queue's copy refreshes what the provider sends, never what the owner changed: a song taken
   // out of Guardadas, a corrected name, the album's cover or when it entered the library.
-  const { jamGuest: _guest, pickedBy: _by, firstTime: _first, platformSet: _set, ...stored } = track;
-  const murmur = !!(track.smart || track.continuation) && !track.userQueued;
-  await db.tracks.put(mergeSyncedTrack(existing, { ...stored, saved: existing?.saved ?? false }));
+  const { jamGuest: _guest, pickedBy: _by, firstTime: _first, platformSet: _set, reserve: _kept, ...stored } = track;
+  const murmur = !!(track.smart || track.continuation || track.reserve) && !track.userQueued;
+  // A song that covered a lost signal is a short copy of the stored one: it has nothing new to keep.
+  if (!existing || !track.reserve) await db.tracks.put(mergeSyncedTrack(existing, { ...stored, saved: existing?.saved ?? false }));
   // «Modo invitado», or a song a JAM guest added: kept in the history, never teaches taste (a ♥ still does).
   const guest = guestModeOn() || !!track.jamGuest;
   await db.history.add({ trackId: track.id, at: Date.now(), seconds, skipped, by: murmur ? "murmur" : "owner", ...(guest ? { guest } : {}) });
   if (!guest) learnFrom(track, seconds, skipped);
   // A skip while a guest chooses the music says nothing about the owner's taste.
   if (skipped && seconds < 30 && !guest)
-    for (const tag of track.tags) {
+    for (const tag of track.tags ?? []) {
       const previous = await db.affinity.get(tag);
       await db.affinity.put({ tag, weight: (previous?.weight || 0) - 35 });
     }
@@ -350,6 +351,7 @@ export async function getLyrics(track: QueueItem, signal?: AbortSignal): Promise
   const key = "lyrics:v3:" + JSON.stringify([track.id, title, artist, duration]);
   const cached = await db.settings.get(key);
   if (cached) return cached.value as LyricsResult;
+  if (navigator.onLine === false) throw new Error("Sin señal no se puede buscar la letra.");
   let reached = false;
   let entry: LrclibEntry | undefined;
   try {

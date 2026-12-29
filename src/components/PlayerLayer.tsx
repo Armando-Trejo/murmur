@@ -19,6 +19,7 @@ import {
 } from "../core/gestures";
 import { haptic } from "../core/haptics";
 import { fitCover } from "../core/useFitCover";
+import { PlayerClip, type ClipProps } from "./PlayerClip";
 
 const center = (rect: DOMRect) => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
 const visible = (rect: DOMRect) => rect.width > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight + 1;
@@ -52,11 +53,13 @@ export type PlayerRiseHandle = {
  * Pulling down from the header, or from anywhere while the player is scrolled to the top, carries the
  * whole panel with the finger; a long enough pull or a downward flick closes it, anything else springs back.
  */
-export function PlayerLayer({ open, onDismiss, riseRef, children }: {
+export function PlayerLayer({ open, onDismiss, riseRef, clip, children }: {
   open: boolean;
   onDismiss?: () => void;
   /** Lets the mini player lift this layer with the finger (swipe up to open). */
   riseRef?: Ref<PlayerRiseHandle>;
+  /** «Video de fondo»: the song's looping video, behind the controls. */
+  clip?: ClipProps;
   children: ReactNode;
 }) {
   const [present, setPresent] = useState(open);
@@ -386,6 +389,7 @@ export function PlayerLayer({ open, onDismiss, riseRef, children }: {
       }}
     >
       {children}
+      {clip && <PlayerClip {...clip} open={open} panel={element} />}
     </motion.div>
   ) : null;
 }

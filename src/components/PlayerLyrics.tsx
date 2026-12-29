@@ -11,14 +11,16 @@ import { SyncedLyrics } from "./SyncedLyrics";
 /** What is known of the current song's lyrics: undefined while they are being looked for. */
 export type LyricsLook = { result?: LyricsResult; failed?: boolean } | undefined;
 
+const NO_SIGNAL = "La letra aparece cuando vuelva la señal.";
 const toned = (tone?: string) => (tone ? ({ "--tone": tone } as CSSProperties & MotionStyle) : undefined);
 
 /**
  * The lyrics inside the player: a short window (three or four lines) that moves with the song. It never takes
  * the finger: a swipe over it goes on to the queue, right below. A tap opens the whole lyrics.
  */
-export function LyricsCard({ look, position, tone, onExpand, onRetry, geniusUrl, onGenius }: {
+export function LyricsCard({ look, offline, position, tone, onExpand, onRetry, geniusUrl, onGenius }: {
   look: LyricsLook;
+  offline?: boolean;
   position: number;
   tone?: string;
   onExpand: () => void;
@@ -32,9 +34,9 @@ export function LyricsCard({ look, position, tone, onExpand, onRetry, geniusUrl,
   const has = timed.length > 0 || !!plain;
   if (look && !has) return (
     <section className="lyrics-card is-empty" aria-label="Letra" style={toned(tone)}>
-      <p role="status">{look.failed ? "No se pudo cargar la letra."
+      <p role="status">{look.failed ? offline ? NO_SIGNAL : "No se pudo cargar la letra."
         : look.result?.instrumental ? "Esta canción es instrumental." : "Esta versión no tiene letra."}</p>
-      {look.failed ? <button className="text-button" onClick={onRetry}>Reintentar</button>
+      {look.failed ? !offline && <button className="text-button" onClick={onRetry}>Reintentar</button>
         : !look.result?.instrumental && <a className="text-button" href={geniusUrl} target="_blank" rel="noopener noreferrer"
           onClick={(event) => { if (onGenius) { event.preventDefault(); onGenius(); } }}>
           Buscar en Genius <ArrowUpRight size={15} aria-hidden="true" />
@@ -57,9 +59,10 @@ export function LyricsCard({ look, position, tone, onExpand, onRetry, geniusUrl,
 }
 
 /** The whole lyrics on their own screen, with the song's controls at hand. */
-export function LyricsScreen({ track, look, position, duration, playing, loading, tone, locked, onSeek, onToggle, onPrevious, onNext, onClose, onError }: {
+export function LyricsScreen({ track, look, offline, position, duration, playing, loading, tone, locked, onSeek, onToggle, onPrevious, onNext, onClose, onError }: {
   track: QueueItem;
   look: LyricsLook;
+  offline?: boolean;
   position: number;
   duration: number;
   playing: boolean;
@@ -92,7 +95,7 @@ export function LyricsScreen({ track, look, position, duration, playing, loading
           : !look ? <div className="lyrics-loading" role="status" aria-label="Buscando letra">
               <span className="skeleton" /><span className="skeleton" /><span className="skeleton" />
             </div>
-          : <p className="lyrics-none" role="status">{look.failed ? "No se pudo cargar la letra."
+          : <p className="lyrics-none" role="status">{look.failed ? offline ? NO_SIGNAL : "No se pudo cargar la letra."
               : look.result?.instrumental ? "Esta canción es instrumental." : "Esta versión no tiene letra."}</p>}
       </div>
       <footer>

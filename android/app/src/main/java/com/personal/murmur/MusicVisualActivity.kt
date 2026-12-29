@@ -338,7 +338,7 @@ class MusicVisualActivity : Activity() {
                 val fromVideo = url.isBlank() || url.startsWith("https://i.ytimg.com/") || url.startsWith("https://img.youtube.com/")
                 val candidates = buildList {
                     if (video && fromVideo) add("https://i.ytimg.com/vi/$videoId/maxresdefault.jpg")
-                    if (url.startsWith("https://")) add(url)
+                    if (url.startsWith("https://")) { add(YouTubeArtwork.hd(url, 1080)); add(url) }
                     if (video && fromVideo) add("https://i.ytimg.com/vi/$videoId/hqdefault.jpg")
                 }
                 candidates.distinct().firstNotNullOfOrNull(::downloadArtwork)
@@ -352,7 +352,7 @@ class MusicVisualActivity : Activity() {
 
     private fun downloadArtwork(url: String): Bitmap? = runCatching {
         val request = okhttp3.Request.Builder().url(url).build()
-        NativeNetwork.client.newCall(request).execute().use response@ { response ->
+        Covers.client(this).newCall(request).execute().use response@ { response ->
             if (!response.isSuccessful) return@response null
             val input = response.body?.byteStream() ?: return@response null
             val output = ByteArrayOutputStream()

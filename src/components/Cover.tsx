@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AudioLines } from "lucide-react";
-import { artworkOptions, isLetterboxed, type ArtworkSize } from "../core/artwork";
+import { bringPicture, coverSources, isLetterboxed, isMissingFrame, standIn, type ArtworkSize } from "../core/artwork";
+import { insist } from "../core/insist";
+import { watchSignal } from "../core/signal";
 import type { ArtworkFrame } from "../core/types";
 
 type CoverItem = { artworkUrl?: string; videoId?: string; customArtwork?: string; artworkFrame?: ArtworkFrame };
@@ -23,8 +25,10 @@ export function frameStyle(frame?: ArtworkFrame): React.CSSProperties | undefine
 
 /**
  * Album/track artwork with ordered fallbacks. When every candidate fails (a flaky network or a
- * throttled CDN) it retries twice with a pause and once more when the connection returns, instead
- * of leaving a permanent placeholder.
+ * throttled CDN) it retries twice with a pause and again whenever the connection returns, instead
+ * of leaving a permanent placeholder. A smaller copy shown for lack of signal, or because the one asked
+ * for hangs, gives way to that one as soon as it comes. Until there is a picture (`data-seen`), the square
+ * shows the MURMUR waves (see `img.cover` in v27.css).
  */
 export function Cover({
   track,
@@ -40,22 +44,44 @@ export function Cover({
   /** small: list rows (~300 px source), medium: cards, large: the player. */
   size?: ArtworkSize;
 }) {
-  const candidates = artworkOptions(track, large ? "large" : size ?? "medium");
+  const candidates = coverSources(track, large ? "large" : size ?? "medium");
   const key = candidates.join("\n");
-  const [attempt, setAttempt] = useState({ key: "", index: 0, retry: 0 });
-  const current = attempt.key === key ? attempt : { key, index: 0, retry: 0 };
+  const [attempt, setAttempt] = useState({ key: "", index: 0, retry: 0, lost: false });
+  const current = attempt.key === key ? attempt : { key, index: 0, retry: 0, lost: false };
   const artwork = candidates[current.index];
+  const picture = useRef<HTMLImageElement>(null);
+  const show = (url: string, lost: boolean) => setAttempt({ key, index: candidates.indexOf(url), retry: current.retry, lost });
+  useEffect(
+    () => picture.current ? standIn(picture.current, candidates.slice(current.index + 1), (url) => show(url, true)) : undefined,
+    [artwork, key, current.retry],
+  );
   useEffect(() => {
-    if (artwork || !candidates.length || current.retry >= 2) return;
-    const retry = () => setAttempt({ key, index: 0, retry: current.retry + 1 });
-    const timer = setTimeout(retry, 1600 * (current.retry + 1));
-    window.addEventListener("online", retry);
+    if (artwork || !candidates.length) return;
+    const again = (retry: number) => setAttempt({ key, index: 0, retry, lost: false });
+    const timer = current.retry < 2 ? setTimeout(() => again(current.retry + 1), 1600 * (current.retry + 1)) : undefined;
+    const stop = watchSignal((online) => { if (online) again(0); });
     return () => {
       clearTimeout(timer);
-      window.removeEventListener("online", retry);
+      stop();
     };
   }, [artwork, key, current.retry, candidates.length]);
-  const next = () => setAttempt({ key, index: current.index + 1, retry: current.retry });
+  useEffect(() => {
+    if (!artwork || !current.lost) return;
+    const gone = new AbortController();
+    const better = async () => (await bringPicture(candidates.slice(0, current.index))) ?? Promise.reject(new Error("none"));
+    const improve = (online: boolean) => {
+      if (online) void insist(better, { pauses: [2000, 6000], signal: gone.signal }).then((url) => {
+        if (!gone.signal.aborted) show(url, false);
+      }).catch(() => {});
+    };
+    improve(navigator.onLine);
+    const stop = watchSignal(improve);
+    return () => {
+      gone.abort();
+      stop();
+    };
+  }, [artwork, key, current.lost]);
+  const next = () => setAttempt({ key, index: current.index + 1, retry: current.retry, lost: current.lost || !navigator.onLine });
   if (!artwork)
     return (
       <div className={`cover art art-${kind % 4} ${className}`} aria-hidden="true">
@@ -70,6 +96,7 @@ export function Cover({
     );
   return (
     <img
+      ref={picture}
       key={artwork + "#" + current.retry}
       className={"cover " + (isLetterboxed(artwork) ? "letterboxed " : "") + className}
       src={artwork}
@@ -81,9 +108,8 @@ export function Cover({
       referrerPolicy="no-referrer"
       onError={next}
       onLoad={(event) => {
-        // YouTube answers a missing maxres frame with a tiny grey placeholder instead of an error.
-        if (/i\.ytimg\.com\/vi\/.+\/(?:maxres|hq720)/.test(artwork) && event.currentTarget.naturalWidth < 480 &&
-            current.index < candidates.length - 1) next();
+        if (isMissingFrame(artwork, event.currentTarget.naturalWidth) && current.index < candidates.length - 1) return next();
+        event.currentTarget.dataset.seen = "";
       }}
     />
   );

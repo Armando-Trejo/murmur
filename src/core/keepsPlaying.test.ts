@@ -10,7 +10,7 @@ const m = vi.hoisted(() => {
       getState: vi.fn(async () => ({ playing: false, positionMs: 0 })), setAutoMixMode: vi.fn(async () => {}),
       extractAndPlay: vi.fn(async (_t: any): Promise<any> => ({ duration: 200, description: "" })), setQueue: vi.fn(async () => {}),
       pause: vi.fn(async () => {}), resume: vi.fn(async () => {}), preloadNextStream: vi.fn(async () => {}), prefetchAudio: vi.fn(async () => {}),
-      searchYouTube: vi.fn(async (_q: any): Promise<any> => ({ tracks: [] })),
+      searchYouTube: vi.fn(async (_q: any): Promise<any> => ({ tracks: [] })), pickKept: vi.fn(async (_o: any): Promise<any> => ({})),
     },
     Auth: { playSpotify: vi.fn(async (_o: any): Promise<any> => {}), spotifyRequest: vi.fn(async () => ({ data: {} })), youtubeSongs: vi.fn(async (_q: any): Promise<any> => ({ songs: [] })) },
     other: vi.fn(async (_t: any, _s: any, _l: any): Promise<any> => undefined),
@@ -77,6 +77,7 @@ describe("the music goes on by itself", () => {
     const p = await playing([song("a"), song("b")]);
     const before = m.Audio.extractAndPlay.mock.calls.length;
     m.heard.onTrackError({ trackId: "yt:a", code: "AUDIO_NETWORK", message: "Sin conexión" });
+    await tick(0); // It asks for kept music first.
     expect(p.getSnapshot()).toMatchObject({ playing: false, errorCode: "AUDIO_NETWORK" });
     await tick(15_100);
     expect(p.current?.title).toBe("a");

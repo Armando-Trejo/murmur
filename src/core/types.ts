@@ -66,6 +66,8 @@ export interface QueueItem extends CustomArtwork {
   pickedBy?: string;
   /** Which platform plays this MURMUR pick is settled (platforms.ts). */
   platformSet?: boolean;
+  /** Put in by itself because there was no signal: one of the songs the phone keeps whole (reserve.ts). */
+  reserve?: boolean;
   /** The owner had not heard it before, as far as MURMUR knows. */
   firstTime?: boolean;
   /** The mood this song was picked for, as the presenter says it ("algo triste"). */
